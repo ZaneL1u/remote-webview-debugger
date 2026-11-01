@@ -18,7 +18,7 @@ Claude Code ──MCP (HTTPS)──▶ Gateway ──WebSocket──▶ SDK in t
 ### 1. Run the gateway
 
 ```bash
-make platform                      # builds gateway/bin/rwd-<os>-<arch> (needs Go, Node, the chobitsu patch stack — see below)
+make platform                      # builds gateway/bin/rwd-<os>-<arch> (needs Go and Node)
 RWD_ADMIN_EMAIL=you@example.com RWD_ADMIN_PASSWORD='change-me' \
   gateway/bin/rwd-darwin-arm64 serve --addr :8080
 ```
@@ -65,11 +65,12 @@ claude mcp add --transport http rwd https://rwd.example.com/v1/mcp --header "Aut
 | [`docs/platform.md`](docs/platform.md) | Product and technical design (Chinese) |
 | [`examples/`](examples) | Demo shop pages and a macOS mock app that hosts WKWebViews like an iOS app |
 | [`deploy/platform/`](deploy/platform) | Docker Compose deployment |
-| `packages/` | Upstream forks (chobitsu, chii, chrome-devtools-mcp) — see below |
+| `packages/chobitsu/` | Vendored chobitsu fork + the page-side engine (`src/wdmcp/`) |
+| `packages/chii`, `packages/chrome-devtools-mcp` | Legacy local relay (submodules + patch stack) |
 
 ### Forks and the patch stack
 
-`packages/chobitsu`, `packages/chii` and `packages/chrome-devtools-mcp` are git submodules pointing at upstream. Our changes are a [stgit](https://stacked-git.github.io/) patch stack under [`patches/`](patches) (`make stg-import` applies it). The SDK needs the chobitsu stack applied. See [`AGENTS.md`](AGENTS.md) for the rules when changing those packages.
+`packages/chobitsu` is a vendored fork of [chobitsu](https://github.com/liriliri/chobitsu) (MIT), maintained here; our page-side engine is in `packages/chobitsu/src/wdmcp/`, and the SDK bundles it from source. `packages/chii` and `packages/chrome-devtools-mcp` (the legacy local relay) are git submodules with a [stgit](https://stacked-git.github.io/) patch stack under [`patches/`](patches). See [`AGENTS.md`](AGENTS.md).
 
 The original local-relay mode (an MCP server on your machine that a single page connects back to) is still here: [`docs/local-relay.md`](docs/local-relay.md).
 

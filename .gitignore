@@ -151,6 +151,8 @@ dist
 build/
 lib/
 dist/
+# Source directories named lib/
+!packages/chobitsu/src/lib/
 
 # Temp files
 tmp/

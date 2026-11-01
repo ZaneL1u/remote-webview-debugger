@@ -62,16 +62,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-          fetch-depth: 0
-      - name: Apply the chobitsu patch stack
-        run: |
-          sudo apt-get update && sudo apt-get install -y wget
-          wget -q https://github.com/stacked-git/stgit/releases/download/v2.6.1/stgit_2.6.1-1_amd64.deb
-          sudo apt-get install -y ./stgit_2.6.1-1_amd64.deb
-          git config --global user.name "ci" && git config --global user.email "ci@localhost"
-          cd packages/chobitsu && git checkout master && stg init && stg import -S ../../patches/chobitsu/series
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -128,16 +118,6 @@ jobs:
     needs: [gateway, sdk, console]
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-          fetch-depth: 0
-      - name: Apply the chobitsu patch stack
-        run: |
-          sudo apt-get update && sudo apt-get install -y wget
-          wget -q https://github.com/stacked-git/stgit/releases/download/v2.6.1/stgit_2.6.1-1_amd64.deb
-          sudo apt-get install -y ./stgit_2.6.1-1_amd64.deb
-          git config --global user.name "ci" && git config --global user.email "ci@localhost"
-          cd packages/chobitsu && git checkout master && stg init && stg import -S ../../patches/chobitsu/series
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

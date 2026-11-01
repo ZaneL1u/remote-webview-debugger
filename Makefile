@@ -20,7 +20,6 @@ ci:
 
 .PHONY: stg-import
 stg-import:
-	cd packages/chobitsu && git checkout master && stg init && stg import -S ../../patches/chobitsu/series
 	cd packages/chrome-devtools-mcp && git checkout main && stg init && stg import -S ../../patches/chrome-devtools-mcp/series
 
 .PHONY: install-deps
