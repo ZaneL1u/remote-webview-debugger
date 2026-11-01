@@ -3,7 +3,7 @@ import { test, expect, openFixture, status, waitOnline, dialogButton, untrustedC
 test('attach dialog: agent, key hint, levels; untrusted clicks do nothing', async ({ page, gw }) => {
   const s = await openFixture(page, gw)
   const req = gw.requestAttach(s.deviceId!, { levels: ['observe', 'interact', 'advanced'] })
-  const dlg = page.locator('#__rwd .dlg')
+  const dlg = page.locator('#__rwd .scrim:not(.out) .dlg')
   await expect(dlg).toContainText('AI 请求接入')
   await expect(dlg).toContainText('「客服机器人」请求查看此页面')
   await expect(dlg).toContainText('API Key …a91f')
@@ -33,7 +33,7 @@ test('attach dialog: agent, key hint, levels; untrusted clicks do nothing', asyn
 
 test('attach dialog: refuse, cancelled by the gateway, local expiry', async ({ page, gw }) => {
   const s = await openFixture(page, gw)
-  const dlg = page.locator('#__rwd .dlg')
+  const dlg = page.locator('#__rwd .scrim:not(.out) .dlg')
 
   const r1 = gw.requestAttach(s.deviceId!)
   await dialogButton(page, '.deny').tap()
@@ -63,12 +63,12 @@ test('a decision on one tab dismisses the same request on the others', async ({ 
 
   const req = gw.requestAttach(s.deviceId!, { toAll: true })
   expect(req.pages.sort()).toEqual([s.pageId, s2.pageId].sort())
-  await expect(page.locator('#__rwd .dlg')).toBeVisible()
-  await expect(other.locator('#__rwd .dlg')).toBeVisible()
+  await expect(page.locator('#__rwd .scrim:not(.out) .dlg')).toBeVisible()
+  await expect(other.locator('#__rwd .scrim:not(.out) .dlg')).toBeVisible()
   await dialogButton(other, '.allow').tap()
   expect(await req.decision).toBe('interact')
-  await expect(other.locator('#__rwd .dlg')).toHaveCount(0)
-  await expect(page.locator('#__rwd .dlg')).toHaveCount(0)
+  await expect(other.locator('#__rwd .scrim:not(.out) .dlg')).toHaveCount(0)
+  await expect(page.locator('#__rwd .scrim:not(.out) .dlg')).toHaveCount(0)
   expect(gw.messages('attach_decision', s.pageId!).length + gw.messages('attach_decision', s2.pageId!).length).toBe(1)
 })
 
@@ -79,7 +79,7 @@ test('nativeApproval: status().pending + nativeDecide with the right key only', 
   const pending = (await status(page)).pending
   expect(pending).toMatchObject({ agent: { name: '客服机器人', keyHint: '…a91f' }, levels: ['observe', 'interact'] })
   expect(pending.expiresAt).toBeGreaterThan(Date.now())
-  await expect(page.locator('#__rwd .dlg')).toHaveCount(0)
+  await expect(page.locator('#__rwd .scrim:not(.out) .dlg')).toHaveCount(0)
 
   const decide = (key: string, id: string, value: string | null) =>
     page.evaluate(([k, i, v]) => (window as any).RemoteWebviewDebugger.nativeDecide(k, i, v), [key, id, value] as const)

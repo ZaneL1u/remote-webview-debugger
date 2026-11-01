@@ -275,6 +275,13 @@ type Policy struct {
 	AttachMaxMinutes int           `json:"attachMaxMinutes"`
 	MaxOnlineDevices int           `json:"maxOnlineDevices"`
 	MaxAgents        int           `json:"maxAgents"`
+	Eruda            ErudaPolicy   `json:"eruda"`
+}
+
+// ErudaPolicy: how pages combine with eruda (run() options override it).
+type ErudaPolicy struct {
+	Dock bool `json:"dock"` // a Remote Debugger tab in eruda instead of the floating window
+	Load bool `json:"load"` // load the latest eruda when the page has none
 }
 
 // DefaultPolicy is what new projects get: approval on, interact at most.

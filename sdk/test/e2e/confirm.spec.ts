@@ -7,7 +7,7 @@ test('sensitive click: the user allows or refuses, trusted taps only, also under
   await expect(page.locator('#__rwd .overlay')).toBeVisible()
   const snap = await snapshot(gw, id)
   const search = refOf(snap, 'button', '搜索')
-  const dlg = page.locator('#__rwd .dlg')
+  const dlg = page.locator('#__rwd .scrim:not(.out) .dlg')
 
   // Refused.
   let click = gw.rpc(id, 'rwd.click', { ref: search })
@@ -40,7 +40,7 @@ test('Enter in a form with a confirm element asks first (press and type submit)'
   const id = s.pageId!
   const snap = await snapshot(gw, id)
   await rpc(gw, id, 'rwd.fill', { ref: refOf(snap, 'textbox', '关键词'), value: '耳机' })
-  const dlg = page.locator('#__rwd .dlg')
+  const dlg = page.locator('#__rwd .scrim:not(.out) .dlg')
 
   const press = gw.rpc(id, 'rwd.press', { key: 'Enter' })
   await expect(dlg).toContainText('AI 想要按 Enter 提交「搜索」，允许吗？')
@@ -67,10 +67,10 @@ test('no answer within 30 s is a refusal', async ({ page, gw }) => {
   const id = s.pageId!
   const snap = await snapshot(gw, id)
   const click = gw.rpc(id, 'rwd.click', { ref: refOf(snap, 'button', '搜索') })
-  await expect(page.locator('#__rwd .dlg')).toContainText('30 秒后自动拒绝')
+  await expect(page.locator('#__rwd .scrim:not(.out) .dlg')).toContainText('30 秒后自动拒绝')
   await page.clock.fastForward(31_000)
   expect((await click).error).toEqual({ code: 'forbidden', message: '用户拒绝了该操作' })
-  await expect(page.locator('#__rwd .dlg')).toHaveCount(0)
+  await expect(page.locator('#__rwd .scrim:not(.out) .dlg')).toHaveCount(0)
   await expect(page.locator('#submitted')).toHaveText('0')
 })
 
@@ -88,7 +88,7 @@ test('nativeApproval: confirmations go to the native host', async ({ page, gw })
   let pending = (await status(page)).pending
   expect(pending).toMatchObject({ kind: 'confirm', action: '点击「搜索」' })
   expect(pending.expiresAt).toBeGreaterThan(Date.now())
-  await expect(page.locator('#__rwd .dlg')).toHaveCount(0)
+  await expect(page.locator('#__rwd .scrim:not(.out) .dlg')).toHaveCount(0)
   expect(await decide('wrong-key-000', pending.requestId, 'allow')).toBe(false)
   expect(await decide(key, pending.requestId, 'yes')).toBe(false)
   expect(await decide(key, pending.requestId, 'allow')).toBe(true)

@@ -13,7 +13,7 @@ test('welcome.config: help button, mask selectors and patterns, confirm selector
   const id = s.pageId!
   // run({helpButton: false}) but the project turns it on; native hosts read status().config.
   await expect(page.locator('#__rwd [data-action=help]')).toHaveText('求助')
-  expect(s.config).toEqual(CONFIG)
+  expect(s.config).toEqual({ ...CONFIG, eruda: null })
 
   // Snapshot: the masked field's value and the phone number never show.
   const snap = await snapshot(gw, id)
@@ -36,7 +36,7 @@ test('welcome.config: help button, mask selectors and patterns, confirm selector
 
   // Confirm selectors: clicking .danger asks the user first.
   const click = gw.rpc(id, 'rwd.click', { ref: refOf(snap, 'button', '删除账户') })
-  await expect(page.locator('#__rwd .dlg')).toContainText('AI 想要点击「删除账户」，允许吗？')
+  await expect(page.locator('#__rwd .scrim:not(.out) .dlg')).toContainText('AI 想要点击「删除账户」，允许吗？')
   await dialogButton(page, '.allow').tap()
   expect((await click).result).toEqual({})
   await expect(page.locator('#count')).toHaveText('1')
@@ -46,7 +46,7 @@ test('without config the help button follows run() and nothing extra is masked',
   const s = await openFixture(page, gw)
   await expect(page.locator('#__rwd .pill')).toContainText('Remote Debugger')
   await expect(page.locator('#__rwd [data-action=help]')).toHaveCount(0)
-  expect((await status(page)).config).toEqual({ helpButton: false, maskSelectors: [], maskPatterns: [], confirmSelectors: [] })
+  expect((await status(page)).config).toEqual({ helpButton: false, maskSelectors: [], maskPatterns: [], confirmSelectors: [], eruda: null })
   const snap = await snapshot(gw, s.pageId!)
   expect(snap).toContain('13800001111')
   await rpc(gw, s.pageId!, 'rwd.click', { ref: refOf(snap, 'button', '删除账户') })

@@ -13,10 +13,11 @@ export const DEFAULT_POLICY: Policy = {
   attachMaxMinutes: 60,
   maxOnlineDevices: 0,
   maxAgents: 0,
+  eruda: { dock: false, load: false },
 }
 
 export function resolvePolicy(policy: Partial<Policy> | undefined): Policy {
-  return { ...DEFAULT_POLICY, ...policy }
+  return { ...DEFAULT_POLICY, ...policy, eruda: { ...DEFAULT_POLICY.eruda, ...policy?.eruda } }
 }
 
 export const levels: Level[] = ['observe', 'interact', 'advanced']

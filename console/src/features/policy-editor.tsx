@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api'
 import { useCan } from '@/lib/permissions'
@@ -43,6 +44,8 @@ type Draft = {
   attachMaxMinutes: string
   maxOnlineDevices: string
   maxAgents: string
+  erudaDock: boolean
+  erudaLoad: boolean
   inviteUrl: string
 }
 
@@ -62,6 +65,8 @@ function toDraft(project: Project): Draft {
     attachMaxMinutes: String(p.attachMaxMinutes),
     maxOnlineDevices: String(p.maxOnlineDevices),
     maxAgents: String(p.maxAgents),
+    erudaDock: p.eruda.dock,
+    erudaLoad: p.eruda.load,
     inviteUrl: project.inviteUrl ?? '',
   }
 }
@@ -115,6 +120,7 @@ function parseDraft(d: Draft): Parsed {
       helpButton: d.helpButton,
       helpUsers: parseLines(d.helpUsers),
       ...nums,
+      eruda: { dock: d.erudaDock, load: d.erudaLoad },
     },
     inviteUrl,
     errors,
@@ -331,6 +337,34 @@ export function PolicyEditor({ project }: { project: Project }) {
                   )}
                 </Field>
               )}
+            </Section>
+
+            <Separator />
+
+            <Section
+              title="eruda 联动"
+              description="页面里的 eruda 调试面板和 Remote Debugger 怎么配合。页面代码里 run({ eruda }) 的设置优先于这里。"
+            >
+              <div className="divide-y rounded-lg border">
+                <label className="flex items-start justify-between gap-4 p-3">
+                  <span className="space-y-0.5">
+                    <span className="block text-sm font-medium">收进 eruda</span>
+                    <span className="block text-xs text-muted-foreground">
+                      在 eruda 里加一个「Remote Debugger」tab，不再显示悬浮窗。AI 接入时底部操作条照常出现，用户随时能接管或结束。
+                    </span>
+                  </span>
+                  <Switch checked={draft.erudaDock} onCheckedChange={(v) => set('erudaDock', v)} aria-label="收进 eruda" />
+                </label>
+                <label className="flex items-start justify-between gap-4 p-3">
+                  <span className="space-y-0.5">
+                    <span className="block text-sm font-medium">自动加载最新版 eruda</span>
+                    <span className="block text-xs text-muted-foreground">
+                      页面没有 eruda 时，从 jsDelivr 加载最新版并初始化，方便开发者看 console、网络和源码。建议只在测试环境的项目打开。
+                    </span>
+                  </span>
+                  <Switch checked={draft.erudaLoad} onCheckedChange={(v) => set('erudaLoad', v)} aria-label="自动加载最新版 eruda" />
+                </label>
+              </div>
             </Section>
 
             <Separator />

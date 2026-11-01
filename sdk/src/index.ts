@@ -32,7 +32,8 @@ import {
 import { Approvals } from './approval'
 import { Transport, type LinkState } from './transport'
 import { currentPage, watchPage } from './pageWatch'
-import { dockIntoEruda, Ui, type ControlState } from './ui'
+import { Ui, type ControlState } from './ui'
+import { ErudaBridge, resolveEruda, type ErudaOptions, type ErudaRemote } from './eruda'
 import { createLock } from './lock'
 
 // remote-webview-debugger page SDK.
@@ -68,6 +69,13 @@ export interface RunOptions {
    * dialog; it reads status().pending and answers with nativeDecide().
    */
   nativeApproval?: boolean
+  /**
+   * Work with eruda: `true` (or `{ dock: true }`) shows Remote Debugger as a
+   * tab inside eruda instead of the floating window; `load: true` loads the
+   * latest eruda when the page has none. Off by default; the project policy
+   * can turn it on remotely, these options win field by field.
+   */
+  eruda?: boolean | ErudaOptions
 }
 
 export type Status = 'idle' | LinkState
@@ -78,6 +86,7 @@ export interface RemoteConfig {
   maskSelectors: string[]
   maskPatterns: { name: string; regex: string }[]
   confirmSelectors: string[]
+  eruda: ErudaRemote | null
 }
 
 export interface RunResult {
@@ -111,6 +120,7 @@ interface Session {
   invite: string | null
   config: RemoteConfig | null
   approvals: Approvals
+  eruda: ErudaBridge
   waiters: ((r: RunResult) => void)[]
 }
 
@@ -253,6 +263,7 @@ function readConfig(raw: any): RemoteConfig {
           .map((p: any) => ({ name: String(p.name || ''), regex: p.regex }))
       : [],
     confirmSelectors: list(raw.confirmSelectors),
+    eruda: raw.eruda && typeof raw.eruda === 'object' ? { dock: !!raw.eruda.dock, load: !!raw.eruda.load } : null,
   }
 }
 
@@ -261,6 +272,7 @@ function applyConfig(s: Session, config: RemoteConfig | null) {
   setMaskRules(config ? config.maskSelectors : [], config ? config.maskPatterns : [])
   setConfirmSelectors(config ? config.confirmSelectors : [])
   s.ui.setHelpButton(!!s.opts.helpButton || (!!config && config.helpButton))
+  if (s.ui.host.isConnected) s.eruda.apply(resolveEruda(s.opts.eruda, config && config.eruda))
 }
 
 function currentToken(s: Session): string | null {
@@ -401,6 +413,7 @@ export function run(gatewayUrl: string, appKey: string, opts: RunOptions = {}): 
     waiters: [],
     transport: null as unknown as Transport,
     approvals: null as unknown as Approvals,
+    eruda: new ErudaBridge(ui),
   }
   s.deviceToken = currentToken(s)
   s.approvals = new Approvals({
@@ -476,7 +489,7 @@ export function run(gatewayUrl: string, appKey: string, opts: RunOptions = {}): 
   ui.setLink('connecting', s.deviceCode || undefined)
   ui.setHelp(s.help)
   ui.mount()
-  dockIntoEruda(ui)
+  s.eruda.apply(resolveEruda(s.opts.eruda, s.config && s.config.eruda))
   // The agent was in control a moment ago (we navigated): lock right away and
   // let the welcome confirm or release it.
   if (storedControl() === 'agent') {

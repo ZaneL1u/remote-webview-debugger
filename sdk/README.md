@@ -16,7 +16,7 @@ App WebView / H5 页面加载的一个 JS 文件，让 AI agent 通过 RWD 网�
 
 | API | 说明 |
 |---|---|
-| `run(gatewayUrl, appKey, opts?)` | 上线（设备码、胶囊），返回 `Promise<{deviceCode, status}>`；重复调用无副作用。原生宿主另可传 `nativeKey`、`deviceToken`、`nativeApproval` |
+| `run(gatewayUrl, appKey, opts?)` | 上线（设备码、胶囊），返回 `Promise<{deviceCode, status}>`；重复调用无副作用。原生宿主另可传 `nativeKey`、`deviceToken`、`nativeApproval`；`eruda: true \| { dock, load, src, name }` 收进 eruda 的「Remote Debugger」tab、按需加载最新版 eruda（默认关闭，项目策略可远程打开，本地选项逐项优先） |
 | `status()` | `{deviceCode, status, control, help, label, deviceId, pageId, version, deviceToken, level, config, pending}`，`status` 为 `idle / connecting / online / polling / stopped / rejected / quota` |
 | `stop()` | 断开并移除界面（console / 网络采集继续，有上限） |
 | `setUser(userId)` | 更新用户；会用新的 `hello` 重连一次 |

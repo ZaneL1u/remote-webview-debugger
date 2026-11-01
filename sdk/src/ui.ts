@@ -15,7 +15,7 @@ import { read, write } from './ids'
 //   hl        brief outline around the element an agent action targets
 //   dialog    approval / confirmation (attach request, sensitive action);
 //             only trusted taps count, buttons arm after a short delay
-//   panel     the 「远程调试」 tab inside eruda (its own shadow root)
+//   panel     the Remote Debugger tab inside eruda (its own shadow root; opt-in)
 
 export type ControlState = 'none' | 'observe' | 'agent' | 'user'
 export type LinkView = 'connecting' | 'online' | 'offline'
@@ -83,21 +83,44 @@ const CSS = `
   box-shadow: 0 12px 32px rgba(0, 0, 0, .28), inset 0 1px 0 rgba(255, 255, 255, .06);
   -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5);
 }
+.win.glass, .dlg.glass, .task.glass { background: rgba(12, 14, 20, .96); }
 .pill, .bar, .btn { font: 500 12px/16px ${FONT}; }
 
-/* idle pill */
+/* idle floating window: a translucent pill that expands into a card */
 .pill {
   position: fixed; z-index: 3; top: 0; left: 0;
-  display: flex; align-items: center; gap: 7px;
-  max-width: calc(100vw - ${EDGE * 2}px); padding: 6px 8px 6px 11px; border-radius: 999px; white-space: nowrap;
-  pointer-events: auto; touch-action: none; cursor: grab; opacity: .78;
+  display: flex; align-items: center; gap: 8px;
+  max-width: calc(100vw - ${EDGE * 2}px); padding: 7px 12px 7px 8px; border-radius: 999px; white-space: nowrap;
+  background: rgba(12, 14, 20, .5); color: #fff; border: 1px solid rgba(255, 255, 255, .14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+  -webkit-backdrop-filter: blur(16px) saturate(1.6); backdrop-filter: blur(16px) saturate(1.6);
+  pointer-events: auto; touch-action: none; cursor: pointer;
   user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
-  transition: opacity .2s ease;
+  transition: opacity .22s ease, transform .22s cubic-bezier(.2, .9, .2, 1), background .2s ease;
 }
-.pill:active, .pill:hover { opacity: 1; }
-.pill.hidden { display: none; }
-.pill.snap { transition: left .2s ease, top .2s ease, opacity .2s ease; }
-.brand { font-weight: 600; letter-spacing: .2px; }
+.pill:active { transform: scale(.97); }
+.pill.open { background: rgba(12, 14, 20, .82); }
+.pill.hidden { opacity: 0; transform: scale(.9); pointer-events: none; visibility: hidden; transition: opacity .22s ease, transform .22s ease, visibility 0s linear .22s; }
+.pill.snap { transition: left .22s cubic-bezier(.2, .9, .2, 1), top .22s cubic-bezier(.2, .9, .2, 1), opacity .22s ease, transform .22s ease; }
+.logo { position: relative; flex: none; width: 18px; height: 18px; border-radius: 6px; background: #0b0d12; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .18); }
+.logo .dot { position: absolute; left: 5px; top: 5px; }
+.brand { font-weight: 650; letter-spacing: .2px; }
+.win {
+  position: fixed; z-index: 3; width: min(calc(100vw - ${EDGE * 2}px), 300px); padding: 14px; border-radius: 18px;
+  font: 13px/18px ${FONT}; pointer-events: auto;
+  opacity: 0; visibility: hidden; transform: scale(.92) translateY(6px);
+  transition: opacity .2s ease, transform .24s cubic-bezier(.2, .9, .2, 1), visibility 0s linear .24s;
+}
+.win.open { opacity: 1; visibility: visible; transform: none; transition: opacity .2s ease, transform .24s cubic-bezier(.2, .9, .2, 1); }
+.win .head { display: flex; align-items: center; gap: 8px; }
+.win .name { font-weight: 700; font-size: 14px; }
+.win .link { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(255, 255, 255, .6); }
+.win .k { margin-top: 14px; font: 600 10px/14px ${MONO}; letter-spacing: 1px; color: rgba(255, 255, 255, .45); }
+.win .codebox { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
+.win .big { font: 700 24px/30px ${MONO}; letter-spacing: 1.5px; }
+.win .note { margin-top: 10px; font-size: 12px; line-height: 17px; color: rgba(255, 255, 255, .55); }
+.win .row { display: flex; gap: 8px; margin-top: 14px; }
+.win .row .btn { flex: 1; text-align: center; }
 .code { font: 500 12px/16px ${MONO}; letter-spacing: .5px; color: rgba(255, 255, 255, .7); }
 
 .dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #6b7280; }
@@ -127,11 +150,16 @@ const CSS = `
 .bar {
   position: fixed; z-index: 3; left: 50%; transform: translateX(-50%);
   bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-  display: none; align-items: center; gap: 10px; padding: 6px 6px 6px 16px; border-radius: 999px;
-  white-space: nowrap; pointer-events: auto; max-width: calc(100vw - 24px);
+  display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 16px; border-radius: 999px;
+  white-space: nowrap; pointer-events: none; max-width: calc(100vw - 24px);
   user-select: none; -webkit-user-select: none;
+  opacity: 0; visibility: hidden; transform: translate(-50%, 18px) scale(.96);
+  transition: opacity .22s ease, transform .3s cubic-bezier(.2, .9, .2, 1), visibility 0s linear .3s;
 }
-.observe .bar, .agent .bar, .user .bar { display: flex; }
+.observe .bar, .agent .bar, .user .bar {
+  pointer-events: auto; opacity: 1; visibility: visible; transform: translateX(-50%);
+  transition: opacity .22s ease, transform .3s cubic-bezier(.2, .9, .2, 1);
+}
 .bar .status { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 600; letter-spacing: .3px; }
 .bar .who { color: rgba(255, 255, 255, .5); font-weight: 500; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
 .bar .acts { display: flex; gap: 6px; }
@@ -141,10 +169,17 @@ const CSS = `
   position: fixed; z-index: 3; left: 50%; transform: translateX(-50%);
   top: calc(env(safe-area-inset-top, 0px) + 10px);
   width: min(calc(100vw - 24px), 380px); padding: 12px 14px 12px; border-radius: 16px;
-  display: none; pointer-events: auto; cursor: pointer; font: 13px/18px ${FONT};
+  pointer-events: none; cursor: pointer; font: 13px/18px ${FONT};
   user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+  opacity: 0; visibility: hidden; transform: translate(-50%, -14px) scale(.97);
+  transition: opacity .22s ease, transform .3s cubic-bezier(.2, .9, .2, 1), visibility 0s linear .3s;
 }
-.task.on { display: block; animation: rwd-drop .28s cubic-bezier(.2, .9, .2, 1); }
+.task.on {
+  pointer-events: auto; opacity: 1; visibility: visible; transform: translateX(-50%);
+  transition: opacity .22s ease, transform .3s cubic-bezier(.2, .9, .2, 1);
+}
+.task li { transition: color .25s ease; }
+.task .mark { transition: background .25s ease, box-shadow .25s ease; }
 .task .top { display: flex; align-items: center; gap: 8px; }
 .task .tag {
   flex: none; padding: 2px 6px; border-radius: 5px; font: 600 10px/14px ${MONO}; letter-spacing: 1px;
@@ -212,38 +247,53 @@ const CSS = `
 
 .scrim {
   position: fixed; z-index: 4; top: 0; right: 0; bottom: 0; left: 0;
-  display: flex; align-items: center; justify-content: center; padding: 16px;
-  background: rgba(0, 0, 0, .38); pointer-events: auto; touch-action: none;
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+  background: rgba(4, 6, 10, .46); pointer-events: auto; touch-action: none;
+  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+  animation: rwd-fade .2s ease both;
 }
+.scrim.out { animation: rwd-fade-out .18s ease both; pointer-events: none; }
 .dlg {
-  width: 100%; max-width: 320px; padding: 18px 16px 14px; border-radius: 14px;
-  background: #fff; color: #1d1d1f; box-shadow: 0 10px 40px rgba(0, 0, 0, .3);
-  font: 14px/20px ${FONT};
-  user-select: none; -webkit-user-select: none;
+  width: 100%; max-width: 330px; padding: 18px 16px 14px; border-radius: 20px;
+  font: 14px/20px ${FONT}; user-select: none; -webkit-user-select: none;
+  animation: rwd-pop .26s cubic-bezier(.2, .9, .2, 1) both;
 }
-.dlg h3 { margin: 0 0 6px; font-size: 16px; line-height: 22px; font-weight: 600; }
-.dlg p { margin: 0; word-break: break-word; }
-.dlg .hint, .dlg .count { margin-top: 4px; color: #6e6e73; font-size: 12px; line-height: 16px; }
-.choices { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.scrim.out .dlg { animation: rwd-pop-out .18s ease both; }
+.dlg .tag {
+  display: inline-block; padding: 2px 6px; border-radius: 5px; font: 600 10px/14px ${MONO}; letter-spacing: 1px;
+  color: ${ACCENT}; background: rgba(59, 130, 246, .14); box-shadow: inset 0 0 0 1px rgba(59, 130, 246, .35);
+}
+.dlg h3 { margin: 10px 0 6px; font-size: 17px; line-height: 24px; font-weight: 700; }
+.dlg p { margin: 0; word-break: break-word; color: rgba(255, 255, 255, .78); }
+.dlg .hint, .dlg .count { margin-top: 6px; color: rgba(255, 255, 255, .45); font-size: 12px; line-height: 16px; }
+.choices { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
 .dlg button {
   margin: 0; font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  transition: transform .12s ease, background .15s ease, box-shadow .15s ease, opacity .15s ease;
 }
-.choice { padding: 8px 10px; border: 1px solid #d2d2d7; border-radius: 10px; background: #fff; text-align: left; }
-.choice.on { border-color: ${ACCENT}; background: rgba(59, 130, 246, .08); }
-.dlg .acts { display: flex; gap: 8px; margin-top: 14px; }
-.dlg .acts button { flex: 1; padding: 10px; border: 0; border-radius: 10px; font-weight: 600; }
-.dlg .acts .deny { background: #f2f2f7; }
-.dlg .acts .allow { background: ${ACCENT}; color: #fff; }
-.dlg button[disabled] { opacity: .5; }
+.dlg button:active { transform: scale(.97); }
+.choice {
+  padding: 10px 12px; border: 0; border-radius: 12px; text-align: left; color: rgba(255, 255, 255, .85);
+  background: rgba(255, 255, 255, .06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12);
+}
+.choice.on { color: #fff; background: rgba(59, 130, 246, .16); box-shadow: inset 0 0 0 1.5px ${ACCENT}; }
+.dlg .acts { display: flex; gap: 8px; margin-top: 16px; }
+.dlg .acts button { flex: 1; padding: 11px; border: 0; border-radius: 12px; font-weight: 650; }
+.dlg .acts .deny { background: rgba(255, 255, 255, .08); color: rgba(255, 255, 255, .9); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+.dlg .acts .allow { background: ${ACCENT}; color: #fff; box-shadow: 0 6px 18px rgba(59, 130, 246, .4); }
+.dlg button[disabled] { opacity: .45; }
 
 @keyframes rwd-ping { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.9); opacity: 0; } }
 @keyframes rwd-glow { 0%, 100% { opacity: .22; } 50% { opacity: 1; } }
 @keyframes rwd-ripple { from { transform: scale(.25); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
-@keyframes rwd-drop { from { transform: translate(-50%, -12px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
+@keyframes rwd-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes rwd-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes rwd-pop { from { opacity: 0; transform: translateY(10px) scale(.94); } to { opacity: 1; transform: none; } }
+@keyframes rwd-pop-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(6px) scale(.97); } }
 @media (prefers-reduced-motion: reduce) {
   .agent .glow, .agent .dot::after, .task .now .mark::after { animation: none; }
   .agent .glow { opacity: .9; }
-  .pill.snap, .hl, .task.on { transition: none; animation: none; }
+  .pill, .pill.snap, .hl, .win, .bar, .task, .scrim, .dlg { transition: none !important; animation: none !important; }
 }
 `
 
@@ -295,6 +345,8 @@ export class Ui {
   private root: ShadowRoot | HTMLElement
   private frame: HTMLElement
   private pill: HTMLElement
+  private win: HTMLElement
+  private winOpen = false
   private bar: HTMLElement
   private taskEl: HTMLElement
   private cursor: HTMLElement
@@ -324,10 +376,12 @@ export class Ui {
     this.frame = document.createElement('div')
     this.frame.innerHTML =
       '<div class="overlay"></div><div class="glow"></div>' +
-      '<div class="pill glass" role="status"></div><div class="bar glass" role="status"></div>' +
+      '<div class="pill" data-action="toggle" role="status"></div><div class="win glass" role="dialog"></div>' +
+      '<div class="bar glass" role="status"></div>' +
       '<div class="task glass" data-action="task" role="status"></div>' +
       `<div class="cursor">${ARROW}</div>`
     this.pill = this.frame.querySelector('.pill') as HTMLElement
+    this.win = this.frame.querySelector('.win') as HTMLElement
     this.bar = this.frame.querySelector('.bar') as HTMLElement
     this.taskEl = this.frame.querySelector('.task') as HTMLElement
     this.cursor = this.frame.querySelector('.cursor') as HTMLElement
@@ -338,6 +392,7 @@ export class Ui {
     // iOS only turns a tap on a non-control element into a click when the
     // element itself listens for it.
     this.taskEl.addEventListener('click', e => this.onClick(e))
+    this.pill.addEventListener('click', e => this.onClick(e))
     this.bindDrag()
     window.addEventListener('resize', () => this.place())
     this.render()
@@ -357,7 +412,7 @@ export class Ui {
   /** Whether an event belongs to our own controls (they must keep working under the lock). */
   isOwnControl(e: Event) {
     const path = e.composedPath ? e.composedPath() : []
-    for (const el of [this.pill, this.bar, this.taskEl, this.panel]) {
+    for (const el of [this.pill, this.win, this.bar, this.taskEl, this.panel]) {
       if (el && path.indexOf(el) >= 0) return true
     }
     for (const d of this.dialogs) if (path.indexOf(d) >= 0) return true
@@ -371,7 +426,7 @@ export class Ui {
   }
 
   /**
-   * Render the 「远程调试」 tab into `container` (eruda's tool element). While
+   * Render the Remote Debugger tab into `container` (eruda's tool element). While
    * docked, the idle pill is hidden; the bottom bar still shows whenever an
    * agent is attached, so the user can always take over or end.
    */
@@ -405,7 +460,7 @@ export class Ui {
     const scrim = document.createElement('div')
     scrim.className = 'scrim'
     const box = document.createElement('div')
-    box.className = 'dlg'
+    box.className = 'dlg glass'
     box.setAttribute('role', 'dialog')
     scrim.appendChild(box)
     const el = (tag: string, cls: string, text: string, parent: HTMLElement = box) => {
@@ -415,6 +470,7 @@ export class Ui {
       parent.appendChild(node)
       return node
     }
+    el('span', 'tag', BRAND.toUpperCase())
     el('h3', '', spec.title)
     el('p', '', spec.text)
     if (spec.hint) el('p', 'hint', spec.hint)
@@ -455,9 +511,10 @@ export class Ui {
       open = false
       clearInterval(ticker)
       clearTimeout(arm)
-      scrim.remove()
       const i = this.dialogs.indexOf(scrim)
       if (i >= 0) this.dialogs.splice(i, 1)
+      scrim.classList.add('out')
+      setTimeout(() => scrim.remove(), 190)
     }
     scrim.addEventListener('click', e => {
       e.stopPropagation()
@@ -608,17 +665,39 @@ export class Ui {
       while (el.firstChild) el.removeChild(el.firstChild)
     }
 
-    // Idle pill.
+    // Idle floating window: the pill, and the card it expands into.
+    const idle = this.control === 'none' && !this.panel
+    if (!idle) this.winOpen = false
     const pill = this.pill
-    pill.className = `pill glass ${this.control} ${this.link}${this.control !== 'none' || this.panel ? ' hidden' : ''}`
+    pill.className = `pill ${this.control} ${this.link}${idle ? '' : ' hidden'}${this.winOpen ? ' open' : ''}${
+      pill.classList.contains('snap') ? ' snap' : ''
+    }`
     clear(pill)
-    make('span', 'dot', '', pill)
+    const logo = make('span', 'logo', '', pill)
+    make('span', 'dot', '', logo)
     make('span', 'brand', BRAND, pill)
     make('span', 'code', this.code || (this.link === 'online' ? '' : '连接中…'), pill)
-    if (this.opts.helpButton) {
-      make('button', this.help ? 'btn help on' : 'btn help', this.help ? '求助中…' : '求助', pill, 'help')
-    }
+    if (this.help) make('span', 'code', '· 求助中', pill)
     pill.setAttribute('aria-label', pill.textContent || '')
+
+    const win = this.win
+    win.className = `win glass ${this.control} ${this.link}${this.winOpen ? ' open' : ''}`
+    clear(win)
+    const head = make('div', 'head', '', win)
+    const wlogo = make('span', 'logo', '', head)
+    make('span', 'dot', '', wlogo)
+    make('span', 'name', BRAND, head)
+    const link = make('span', 'link', '', head)
+    make('span', 'dot', '', link)
+    make('span', '', LINK_TEXT[this.link], link)
+    make('div', 'k', 'DEVICE CODE', win)
+    const codebox = make('div', 'codebox', '', win)
+    make('span', 'big', this.code || '—', codebox)
+    if (this.code) make('button', 'btn ghost', '复制', codebox, 'copy')
+    make('div', 'note', this.help ? '已发出求助，开发同学会通过设备码找到你。' : '把设备码发给开发同学：AI 接入前会先征得你的同意，接入后你随时可以接管或结束。', win)
+    const row = make('div', 'row', '', win)
+    if (this.opts.helpButton) make('button', this.help ? 'btn ghost' : 'btn accent', this.help ? '取消求助' : '求助', row, 'help')
+    make('button', 'btn ghost', '收起', row, 'toggle')
 
     // Bottom bar.
     const bar = this.bar
@@ -659,12 +738,10 @@ export class Ui {
     const task = this.task
     const show = !!task && this.control !== 'none'
     const min = read('sessionStorage', TASK_KEY) === '1'
-    const wasOn = el.classList.contains('on')
     el.className = `task glass${show ? ' on' : ''}${min ? ' min' : ''}`
-    if (show && wasOn) el.style.animation = 'none'
-    else el.style.animation = ''
-    clear(el)
+    // Keep the last content while it fades out.
     if (!task || !show) return
+    clear(el)
     const total = task.steps.length
     const current = Math.max(0, Math.min(task.current | 0, total))
     const top = make('div', 'top', '', el)
@@ -736,6 +813,9 @@ export class Ui {
     const action = button.getAttribute('data-action')
     if (action === 'help') {
       this.opts.onHelp(!this.help)
+    } else if (action === 'toggle') {
+      this.winOpen = !this.winOpen
+      this.render()
     } else if (action === 'task') {
       const min = read('sessionStorage', TASK_KEY) === '1'
       write('sessionStorage', TASK_KEY, min ? null : '1')
@@ -772,6 +852,15 @@ export class Ui {
     const x = side === 'left' ? EDGE : Math.max(EDGE, window.innerWidth - w - EDGE)
     this.pill.style.left = `${x}px`
     this.pill.style.top = `${y}px`
+    // The card opens from the pill, toward the middle of the screen.
+    const ww = this.win.offsetWidth
+    const wh = this.win.offsetHeight
+    const below = y + h / 2 < window.innerHeight / 2
+    const wx = side === 'left' ? EDGE : Math.max(EDGE, window.innerWidth - ww - EDGE)
+    const wy = below ? Math.min(window.innerHeight - wh - EDGE, y + h + 8) : Math.max(EDGE, y - wh - 8)
+    this.win.style.left = `${wx}px`
+    this.win.style.top = `${wy}px`
+    this.win.style.transformOrigin = `${side === 'left' ? 'left' : 'right'} ${below ? 'top' : 'bottom'}`
   }
 
   private bindDrag() {
@@ -780,7 +869,7 @@ export class Ui {
     let moving = false
 
     pill.addEventListener('pointerdown', e => {
-      if (!e.isTrusted || (e.target as Element).closest('[data-action]')) return
+      if (!e.isTrusted || (e.target as Element).closest('button')) return
       const r = pill.getBoundingClientRect()
       start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, id: e.pointerId }
       moving = false
@@ -846,42 +935,4 @@ function copyFallback(text: string) {
     // Nothing more to try.
   }
   area.remove()
-}
-
-/**
- * Register the 「远程调试」 tool in eruda once eruda is initialized (it may
- * load after us). Gives up after a minute.
- */
-export function dockIntoEruda(ui: Ui) {
-  let tries = 0
-  const timer = setInterval(() => {
-    const eruda = (window as any).eruda
-    if (++tries > 120) clearInterval(timer)
-    if (!eruda || typeof eruda.add !== 'function' || !eruda._isInit) return
-    clearInterval(timer)
-    try {
-      if (typeof eruda.get === 'function' && eruda.get('远程调试')) return
-      eruda.add({
-        name: '远程调试',
-        init($el: any) {
-          this._$el = $el
-          const el = $el && typeof $el.get === 'function' ? $el.get(0) : $el && $el[0]
-          if (el) ui.dock(el)
-        },
-        show() {
-          if (this._$el) this._$el.show()
-          return this
-        },
-        hide() {
-          if (this._$el) this._$el.hide()
-          return this
-        },
-        destroy() {
-          ui.undock()
-        },
-      })
-    } catch (e) {
-      // eruda without tool support: keep the floating pill.
-    }
-  }, 500)
 }

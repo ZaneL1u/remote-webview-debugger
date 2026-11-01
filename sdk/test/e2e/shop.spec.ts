@@ -96,7 +96,7 @@ test('checkout form: fill, type, press, select, masking and the order request', 
 
   // Submit (data-rwd-confirm: the user allows it first): POST api/order → 404, Authorization redacted.
   const clicked = rpc(gw, pageId, 'rwd.click', { ref: refOf(snap, 'button', '提交订单') })
-  await page.locator('#__rwd .dlg .allow').tap()
+  await page.locator('#__rwd .scrim:not(.out) .dlg .allow').tap()
   await clicked
   await gw.waitFor(() => gw.messages('event', pageId).find((e: any) => e.kind === 'net_fail' && e.summary.includes('/api/order')), 5000, 'net_fail event')
   const failed = await rpc(gw, pageId, 'rwd.network', { failedOnly: true })

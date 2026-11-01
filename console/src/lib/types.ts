@@ -25,6 +25,8 @@ export type Policy = {
   attachMaxMinutes: number
   maxOnlineDevices: number
   maxAgents: number
+  /** How pages combine with eruda; run({ eruda }) overrides it per field. */
+  eruda: { dock: boolean; load: boolean }
 }
 
 export type Project = {

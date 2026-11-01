@@ -1,4 +1,4 @@
-import { test, expect, rpc, snapshot, refOf, waitOnline } from './fixtures'
+import { test, expect, rpc, snapshot, refOf, waitOnline, openFixture } from './fixtures'
 
 test('coexists with eruda 3.4.3 and PageSpy 2.4.0 loaded first', async ({ page, gw, errors }) => {
   await page.goto('/test/compat.html')
@@ -31,21 +31,41 @@ test('coexists with eruda 3.4.3 and PageSpy 2.4.0 loaded first', async ({ page, 
   // Our own WebSocket and presence traffic never shows up.
   expect(net.requests.some((r: any) => r.url.includes('/v1/page'))).toBe(false)
 
-  // Docked into eruda: a 「远程调试」 tab, and no floating pill while idle.
-  await expect.poll(() => page.evaluate(() => !!(window as any).eruda.get('远程调试'))).toBe(true)
-  await expect(page.locator('#__rwd .pill')).toBeHidden()
-  await page.evaluate(() => (window as any).eruda.show('远程调试'))
-  const tab = page.locator('#eruda .panel')
-  await expect(tab).toContainText('Remote Debugger')
-  await expect(tab).toContainText(s.deviceCode!)
-  // An attached agent brings up the bottom bar (the user must be able to end it).
-  gw.setControl(s.deviceId!, 'observe')
-  await expect(page.locator('#__rwd .bar')).toContainText('AI 查看中')
-  await expect(tab).toContainText('AI 正在查看这个页面')
-  gw.setControl(s.deviceId!, 'none')
-  await expect(page.locator('#__rwd .pill')).toBeHidden()
+  // Not docked into eruda unless asked to: the floating window stays.
+  await page.waitForTimeout(1200)
+  expect(await page.evaluate(() => !!(window as any).eruda.get('Remote Debugger'))).toBe(false)
+  await expect(page.locator('#__rwd .pill')).toBeVisible()
 
   const shot = await rpc(gw, pageId, 'rwd.screenshot', {})
   expect(shot.source).toBe('dom')
   expect(errors).toEqual([])
+})
+
+test('eruda: { load: true } loads the latest eruda and docks a Remote Debugger tab', async ({ page, gw, errors }) => {
+  const s = await openFixture(page, gw, { eruda: { load: true } })
+  await expect.poll(() => page.evaluate(() => !!(window as any).eruda && (window as any).eruda._isInit), { timeout: 20000 }).toBe(true)
+  await expect.poll(() => page.evaluate(() => !!(window as any).eruda.get('Remote Debugger')), { timeout: 5000 }).toBe(true)
+  await expect(page.locator('#__rwd .pill')).toBeHidden()
+  await page.evaluate(() => {
+    ;(window as any).eruda.show()
+    ;(window as any).eruda.show('Remote Debugger')
+  })
+  const tab = page.locator('#eruda .panel')
+  await expect(tab).toContainText('Remote Debugger')
+  await expect(tab).toContainText(s.deviceCode!)
+  // An attached agent still gets the bottom bar (the user must be able to end it).
+  gw.setControl(s.deviceId!, 'observe')
+  await expect(page.locator('#__rwd .bar')).toContainText('AI 查看中')
+  await expect(tab).toContainText('AI 正在查看这个页面')
+  gw.setControl(s.deviceId!, 'none')
+  await expect(page.locator('#__rwd .bar')).toBeHidden()
+  expect(errors).toEqual([])
+})
+
+test('the project policy can dock into eruda remotely; run({ eruda: false }) wins', async ({ page, gw }) => {
+  gw.setConfig({ helpButton: false, maskSelectors: [], maskPatterns: [], confirmSelectors: [], eruda: { dock: true, load: false } })
+  await page.goto('/test/compat.html')
+  await waitOnline(page, gw)
+  await expect.poll(() => page.evaluate(() => !!(window as any).eruda.get('Remote Debugger')), { timeout: 5000 }).toBe(true)
+  await expect(page.locator('#__rwd .pill')).toBeHidden()
 })

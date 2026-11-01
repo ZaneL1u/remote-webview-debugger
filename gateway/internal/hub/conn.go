@@ -459,7 +459,7 @@ func pageConfig(p store.Policy, userID string) map[string]any {
 		}
 	}
 	return map[string]any{"helpButton": help, "maskSelectors": p.MaskSelectors, "maskPatterns": p.MaskPatterns,
-		"confirmSelectors": p.ConfirmSelectors}
+		"confirmSelectors": p.ConfirmSelectors, "eruda": p.Eruda}
 }
 
 func attachRequestMsg(pd *Pending) []byte {

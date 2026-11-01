@@ -121,7 +121,7 @@ export async function openFixture(page: Page, gw: Gateway, opts: object = {}) {
 
 /** A button of our dialog (`.allow`, `.deny`, `[data-choice=…]`). */
 export function dialogButton(page: Page, selector: string) {
-  return page.locator(`#__rwd .dlg ${selector}`)
+  return page.locator(`#__rwd .scrim:not(.out) .dlg ${selector}`)
 }
 
 /** Click a dialog button the way a page script (or the agent's evaluate) could: untrusted. */
@@ -129,7 +129,7 @@ export async function untrustedClick(page: Page, selector: string) {
   // Armed first, so a refusal is because the click is untrusted, not disabled.
   await expect(dialogButton(page, selector)).toBeEnabled()
   await page.evaluate((sel: string) => {
-    const el = document.getElementById('__rwd')!.shadowRoot!.querySelector(`.dlg ${sel}`) as HTMLElement
+    const el = document.getElementById('__rwd')!.shadowRoot!.querySelector(`.scrim:not(.out) .dlg ${sel}`) as HTMLElement
     el.click()
     el.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }))
   }, selector)

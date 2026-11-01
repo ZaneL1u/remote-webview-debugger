@@ -257,6 +257,7 @@ RemoteWebviewDebugger.run(gatewayUrl, appKey, {
   userId, app: { name, version },
   helpButton: false,   // 用 App 自己的求助入口时关闭
   nativeKey,           // App 随机生成的密钥，只在注入脚本里出现
+  eruda,               // 可选：true | { dock, load, src, name }，和 eruda 联动（默认关闭）
 })
 ```
 
@@ -291,6 +292,7 @@ type Policy = {
   attachMaxMinutes: number         // 一次接入最长时长，到时自动断开，默认 60
   maxOnlineDevices: number         // 0 = 不限
   maxAgents: number                // 同时接入的 agent 数，0 = 不限
+  eruda: { dock: boolean, load: boolean } // 收进 eruda 的「Remote Debugger」tab / 页面没有 eruda 时加载最新版；随 welcome.config 下发，run({ eruda }) 逐项优先
 }
 ```
 
