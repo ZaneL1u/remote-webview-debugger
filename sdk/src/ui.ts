@@ -35,6 +35,8 @@ export interface UiOptions {
   helpButton: boolean
   /** Lock the page while the agent operates, unless the user turned it off. */
   lockScreen: boolean
+  /** auto: follow the page's background; system: prefers-color-scheme. */
+  theme?: 'auto' | 'system' | 'light' | 'dark'
   onHelp(on: boolean): void
   onControl(action: 'takeover' | 'handback' | 'end'): void
   /** The user changed a setting in our window (auto-approve, lock). */
@@ -92,15 +94,22 @@ const COPY_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5"
 const CHECK = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8.4 6.8 11 12 5.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 
 const CSS = `
-:host { all: initial; }
+:host {
+  all: initial;
+  --ink: 255, 255, 255; --paper: 12, 14, 20; --fg: #fff; --solid-bg: #fff; --solid-fg: #0b0d12; --track: rgba(var(--ink), .2);
+}
+/* Light pages get light glass (data-theme is set from the page, see Ui.theme). */
+:host([data-theme=light]) {
+  --ink: 11, 13, 18; --paper: 255, 255, 255; --fg: #0b0d12; --solid-bg: #0b0d12; --solid-fg: #fff; --track: rgba(11, 13, 18, .16);
+}
 * { box-sizing: border-box; }
 .glass {
-  background: rgba(10, 12, 18, .9); color: #fff;
-  border: 1px solid rgba(255, 255, 255, .1);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, .28), inset 0 1px 0 rgba(255, 255, 255, .06);
+  background: rgba(var(--paper), .9); color: var(--fg);
+  border: 1px solid rgba(var(--ink), .1);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .28), inset 0 1px 0 rgba(var(--ink), .06);
   -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5);
 }
-.win.glass, .dlg.glass, .task.glass { background: rgba(12, 14, 20, .96); }
+.win.glass, .dlg.glass, .task.glass { background: rgba(var(--paper), .96); }
 .pill, .bar, .btn { font: 500 12px/16px ${FONT}; }
 
 /* idle floating window: a translucent pill that expands into a card */
@@ -108,7 +117,7 @@ const CSS = `
   position: fixed; z-index: 3; top: 0; left: 0;
   display: flex; align-items: center; gap: 8px;
   max-width: calc(100vw - ${EDGE * 2}px); padding: 7px 12px 7px 8px; border-radius: 999px; white-space: nowrap;
-  background: rgba(12, 14, 20, .5); color: #fff; border: 1px solid rgba(255, 255, 255, .14);
+  background: rgba(var(--paper), .55); color: var(--fg); border: 1px solid rgba(var(--ink), .14);
   box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
   -webkit-backdrop-filter: blur(16px) saturate(1.6); backdrop-filter: blur(16px) saturate(1.6);
   pointer-events: auto; touch-action: none; cursor: pointer;
@@ -116,10 +125,10 @@ const CSS = `
   transition: opacity .22s ease, transform .22s cubic-bezier(.2, .9, .2, 1), background .2s ease;
 }
 .pill:active { transform: scale(.97); }
-.pill.open { background: rgba(12, 14, 20, .82); }
+.pill.open { background: rgba(var(--paper), .85); }
 .pill.hidden { opacity: 0; transform: scale(.9); pointer-events: none; visibility: hidden; transition: opacity .22s ease, transform .22s ease, visibility 0s linear .22s; }
 .pill.snap { transition: left .22s cubic-bezier(.2, .9, .2, 1), top .22s cubic-bezier(.2, .9, .2, 1), opacity .22s ease, transform .22s ease; }
-.logo { position: relative; flex: none; width: 18px; height: 18px; border-radius: 6px; background: #0b0d12; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .18); }
+.logo { position: relative; flex: none; width: 18px; height: 18px; border-radius: 6px; background: #0b0d12; box-shadow: inset 0 0 0 1px rgba(var(--ink), .18); }
 .logo .dot { position: absolute; left: 5px; top: 5px; }
 .brand { font-weight: 650; letter-spacing: .2px; }
 .win {
@@ -131,37 +140,37 @@ const CSS = `
 .win.open { opacity: 1; visibility: visible; transform: none; transition: opacity .2s ease, transform .24s cubic-bezier(.2, .9, .2, 1); }
 .win .head { display: flex; align-items: center; gap: 8px; }
 .win .name { font-weight: 700; font-size: 14px; }
-.win .link { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(255, 255, 255, .6); }
-.win .k { margin-top: 14px; font: 600 10px/14px ${MONO}; letter-spacing: 1px; color: rgba(255, 255, 255, .45); }
+.win .link { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(var(--ink), .6); }
+.win .k { margin-top: 14px; font: 600 10px/14px ${MONO}; letter-spacing: 1px; color: rgba(var(--ink), .45); }
 .win .codebox { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
 .win .big { font: 700 24px/30px ${MONO}; letter-spacing: 1.5px; }
-.win .note { margin-top: 10px; font-size: 12px; line-height: 17px; color: rgba(255, 255, 255, .55); }
+.win .note { margin-top: 10px; font-size: 12px; line-height: 17px; color: rgba(var(--ink), .55); }
 .win .row { display: flex; gap: 8px; margin-top: 14px; }
 .win .row .btn { flex: 1; text-align: center; }
-.code { font: 500 12px/16px ${MONO}; letter-spacing: .5px; color: rgba(255, 255, 255, .7); }
+.code { font: 500 12px/16px ${MONO}; letter-spacing: .5px; color: rgba(var(--ink), .7); }
 .pill { border-radius: 16px; padding: 7px 12px 7px 9px; gap: 9px; }
 .pill .lines { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .pill .brand { font-size: 12px; line-height: 16px; cursor: pointer; }
 .pill .copy, .pill .logo { cursor: pointer; }
 .pill .copy {
   display: inline-flex; align-items: center; gap: 5px; margin: 0 -4px; padding: 1px 4px; border-radius: 6px;
-  font: 600 12px/16px ${MONO}; letter-spacing: .6px; color: rgba(255, 255, 255, .78); transition: background .15s ease, color .15s ease;
+  font: 600 12px/16px ${MONO}; letter-spacing: .6px; color: rgba(var(--ink), .78); transition: background .15s ease, color .15s ease;
 }
-.pill .copy:active { background: rgba(255, 255, 255, .14); }
+.pill .copy:active { background: rgba(var(--ink), .14); }
 .pill .copy svg { width: 12px; height: 12px; opacity: .7; }
 .pill .copy.done { color: #4ade80; }
-.win .opts { margin-top: 14px; border-radius: 12px; background: rgba(255, 255, 255, .05); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
-.win .opt { display: flex; align-items: center; gap: 12px; padding: 10px 12px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-.win .opt + .opt { border-top: 1px solid rgba(255, 255, 255, .08); }
-.win .opt .t { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; }
-.win .opt small { display: block; margin-top: 2px; font-size: 11px; line-height: 15px; font-weight: 400; color: rgba(255, 255, 255, .5); }
-.sw { position: relative; flex: none; width: 38px; height: 22px; border-radius: 999px; background: rgba(255, 255, 255, .18); transition: background .2s ease; }
+.win .opts { margin-top: 12px; border-radius: 10px; background: rgba(var(--ink), .05); box-shadow: inset 0 0 0 1px rgba(var(--ink), .08); }
+.win .opt { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.win .opt + .opt { border-top: 1px solid rgba(var(--ink), .08); }
+.win .opt .t { flex: 1; min-width: 0; font-size: 12px; line-height: 16px; font-weight: 600; }
+.win .opt small { display: block; margin-top: 1px; font-size: 10.5px; line-height: 14px; font-weight: 400; color: rgba(var(--ink), .5); }
+.sw { position: relative; flex: none; width: 30px; height: 18px; border-radius: 999px; background: var(--track); transition: background .2s ease; }
 .sw::after {
-  content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .22s cubic-bezier(.2, .9, .2, 1);
 }
 .sw.on { background: ${ACCENT}; }
-.sw.on::after { transform: translateX(16px); }
+.sw.on::after { transform: translateX(12px); }
 .toast {
   position: fixed; z-index: 4; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
   max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 999px; font: 600 13px/18px ${FONT};
@@ -190,9 +199,9 @@ const CSS = `
   -webkit-tap-highlight-color: transparent; transition: transform .12s ease, background .15s ease;
 }
 .btn:active { transform: scale(.96); }
-.btn.light { background: #fff; color: #0b0d12; }
+.btn.light { background: var(--solid-bg); color: var(--solid-fg); }
 .btn.accent { background: ${ACCENT}; color: #fff; }
-.btn.ghost { background: rgba(255, 255, 255, .08); color: rgba(255, 255, 255, .9); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+.btn.ghost { background: rgba(var(--ink), .08); color: rgba(var(--ink), .9); box-shadow: inset 0 0 0 1px rgba(var(--ink), .14); }
 .btn.stop { background: #ef4444; color: #fff; box-shadow: 0 6px 16px rgba(239, 68, 68, .35); }
 .btn.help { background: #f59e0b; color: #0b0d12; padding: 4px 10px; }
 .btn.help.on { background: rgba(245, 158, 11, .18); color: #fcd34d; }
@@ -212,7 +221,7 @@ const CSS = `
   transition: opacity .22s ease, transform .3s cubic-bezier(.2, .9, .2, 1);
 }
 .bar .status { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 650; letter-spacing: .3px; }
-.bar .who { color: rgba(255, 255, 255, .5); font-weight: 500; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
+.bar .who { color: rgba(var(--ink), .5); font-weight: 500; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
 .bar .acts { display: flex; gap: 8px; }
 .bar .btn { min-width: 78px; min-height: 46px; padding: 12px 22px; font-size: 15px; line-height: 20px; font-weight: 700; text-align: center; }
 
@@ -237,10 +246,10 @@ const CSS = `
   flex: none; padding: 2px 6px; border-radius: 5px; font: 600 10px/14px ${MONO}; letter-spacing: 1px;
   color: ${ACCENT}; background: rgba(59, 130, 246, .14); box-shadow: inset 0 0 0 1px rgba(59, 130, 246, .35);
 }
-.task .agent { flex: 1; min-width: 0; color: rgba(255, 255, 255, .5); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task .count { flex: none; font: 600 12px/16px ${MONO}; color: rgba(255, 255, 255, .6); }
+.task .agent { flex: 1; min-width: 0; color: rgba(var(--ink), .5); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task .count { flex: none; font: 600 12px/16px ${MONO}; color: rgba(var(--ink), .6); }
 .task .title { margin-top: 8px; font-size: 16px; line-height: 22px; font-weight: 700; letter-spacing: .2px; }
-.task .track { margin-top: 8px; height: 3px; border-radius: 3px; background: rgba(255, 255, 255, .1); overflow: hidden; }
+.task .track { margin-top: 8px; height: 3px; border-radius: 3px; background: rgba(var(--ink), .1); overflow: hidden; }
 .task .fill { height: 100%; width: 0; background: ${ACCENT}; box-shadow: 0 0 8px ${ACCENT}; transition: width .35s cubic-bezier(.2, .9, .2, 1); }
 .task ol {
   list-style: none; margin: 10px -6px 0 0; padding: 0 6px 0 0;
@@ -249,15 +258,15 @@ const CSS = `
 }
 .task ol.more { -webkit-mask-image: linear-gradient(#000 82%, transparent); mask-image: linear-gradient(#000 82%, transparent); }
 .task ol.more.end { -webkit-mask-image: none; mask-image: none; }
-.task li { display: flex; align-items: flex-start; gap: 10px; padding: 4px 0; color: rgba(255, 255, 255, .42); }
+.task li { display: flex; align-items: flex-start; gap: 10px; padding: 4px 0; color: rgba(var(--ink), .42); }
 .task .mark {
   position: relative; flex: none; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%;
-  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .25);
+  box-shadow: inset 0 0 0 1.5px rgba(var(--ink), .25);
 }
-.task .done { color: rgba(255, 255, 255, .62); }
+.task .done { color: rgba(var(--ink), .62); }
 .task .done .mark { background: ${ACCENT}; box-shadow: none; color: #fff; }
 .task .done .mark svg { width: 16px; height: 16px; display: block; }
-.task .now { color: #fff; font-weight: 600; }
+.task .now { color: var(--fg); font-weight: 600; }
 .task .now .mark { box-shadow: inset 0 0 0 2px ${ACCENT}; }
 .task .now .mark::before { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: ${ACCENT}; }
 .task.min ol { display: none; }
@@ -322,8 +331,8 @@ const CSS = `
   color: ${ACCENT}; background: rgba(59, 130, 246, .14); box-shadow: inset 0 0 0 1px rgba(59, 130, 246, .35);
 }
 .dlg h3 { margin: 10px 0 6px; font-size: 17px; line-height: 24px; font-weight: 700; }
-.dlg p { margin: 0; word-break: break-word; color: rgba(255, 255, 255, .78); }
-.dlg .hint, .dlg .count { margin-top: 6px; color: rgba(255, 255, 255, .45); font-size: 12px; line-height: 16px; }
+.dlg p { margin: 0; word-break: break-word; color: rgba(var(--ink), .78); }
+.dlg .hint, .dlg .count { margin-top: 6px; color: rgba(var(--ink), .45); font-size: 12px; line-height: 16px; }
 .choices { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
 .dlg button {
   margin: 0; font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
@@ -331,13 +340,13 @@ const CSS = `
 }
 .dlg button:active { transform: scale(.97); }
 .choice {
-  padding: 10px 12px; border: 0; border-radius: 12px; text-align: left; color: rgba(255, 255, 255, .85);
-  background: rgba(255, 255, 255, .06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12);
+  padding: 10px 12px; border: 0; border-radius: 12px; text-align: left; color: rgba(var(--ink), .85);
+  background: rgba(var(--ink), .06); box-shadow: inset 0 0 0 1px rgba(var(--ink), .12);
 }
-.choice.on { color: #fff; background: rgba(59, 130, 246, .16); box-shadow: inset 0 0 0 1.5px ${ACCENT}; }
+.choice.on { color: var(--fg); background: rgba(59, 130, 246, .16); box-shadow: inset 0 0 0 1.5px ${ACCENT}; }
 .dlg .acts { display: flex; gap: 8px; margin-top: 16px; }
 .dlg .acts button { flex: 1; padding: 11px; border: 0; border-radius: 12px; font-weight: 650; }
-.dlg .acts .deny { background: rgba(255, 255, 255, .08); color: rgba(255, 255, 255, .9); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+.dlg .acts .deny { background: rgba(var(--ink), .08); color: rgba(var(--ink), .9); box-shadow: inset 0 0 0 1px rgba(var(--ink), .14); }
 .dlg .acts .allow { background: ${ACCENT}; color: #fff; box-shadow: 0 6px 18px rgba(59, 130, 246, .4); }
 .dlg button[disabled] { opacity: .45; }
 
@@ -450,6 +459,13 @@ export class Ui {
     this.root.appendChild(this.frame)
 
     this.root.addEventListener('click', e => this.onClick(e))
+    // The page's colors settle after load; the system theme can change.
+    window.addEventListener('load', () => this.render())
+    try {
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.render())
+    } catch (e) {
+      // Old WebView.
+    }
     // iOS only turns a tap on a non-control element into a click when the
     // element itself listens for it.
     this.taskEl.addEventListener('click', e => this.onClick(e))
@@ -490,6 +506,14 @@ export class Ui {
   lockScreen(): boolean {
     const v = read('localStorage', LOCK_KEY)
     return v === null ? this.opts.lockScreen : v === '1'
+  }
+
+  /** Light or dark glass, matching the page by default. */
+  theme(): 'light' | 'dark' {
+    const t = this.opts.theme || 'auto'
+    if (t === 'light' || t === 'dark') return t
+    const system = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'
+    return t === 'system' ? system : pageTheme() || 'light'
   }
 
   /** A short note above the bottom bar. */
@@ -733,6 +757,7 @@ export class Ui {
   }
 
   private render() {
+    this.host.setAttribute('data-theme', this.theme())
     this.frame.className = `${this.control} ${this.link}${this.lockScreen() ? ' locked' : ''}`
     const make = (tag: string, cls: string, text: string, parent: HTMLElement, action?: string) => {
       const el = document.createElement(tag)
@@ -1094,6 +1119,18 @@ export class Ui {
     pill.addEventListener('pointerup', end)
     pill.addEventListener('pointercancel', end)
   }
+}
+
+/** Whether the page looks light or dark: the first opaque background of body / html. */
+function pageTheme(): 'light' | 'dark' | null {
+  for (const el of [document.body, document.documentElement]) {
+    if (!el) continue
+    const m = getComputedStyle(el).backgroundColor.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/)
+    if (!m || (m[4] !== undefined && Number(m[4]) < 0.5)) continue
+    const luminance = (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255
+    return luminance > 0.5 ? 'light' : 'dark'
+  }
+  return null
 }
 
 function copyText(text: string) {

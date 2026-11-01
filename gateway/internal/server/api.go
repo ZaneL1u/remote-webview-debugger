@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/hub"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/hub"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/ids"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/store"
 )
 
 func (s *Server) routes(mux *http.ServeMux) {

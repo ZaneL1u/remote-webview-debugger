@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/store"
 )
 
 // --- audit ---

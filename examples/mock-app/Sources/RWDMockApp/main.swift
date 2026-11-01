@@ -27,7 +27,7 @@ private func levelName(_ level: String) -> String {
 }
 
 private let iPhoneUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 RWDMockApp/1.0"
-private let defaultGateway = "https://remote-webview-debugger.hulk.loki.zaneliu.me/v1"
+private let defaultGateway = "https://rwd.example.com/v1" // or pass --gateway
 
 struct Options {
     var gateway: String?

@@ -19,9 +19,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/server"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/server"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
 )
 
 var version = "0.1.0-dev"

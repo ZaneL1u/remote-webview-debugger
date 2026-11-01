@@ -18,11 +18,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/hub"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/ids"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/store"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/web"
 	"github.com/coder/websocket"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/hub"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/web"
 )
 
 type Config struct {

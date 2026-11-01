@@ -106,7 +106,7 @@
 
 ### 对外地址（全部在同一个 `/v1` 下）
 
-以 `https://rwd.example.com/v1` 为例（测试环境是 `https://remote-webview-debugger.hulk.loki.zaneliu.me/v1`）：
+以 `https://rwd.example.com/v1` 为例：
 
 | 用途 | 地址 |
 |---|---|
@@ -546,7 +546,7 @@ remote-webview-debugger/
 | MCP（Go） | 托管 Streamable HTTP（Bearer API Key）+ 本地 stdio（同一个 Go 二进制）；工具：`list_devices`、`connect_device`、`disconnect_device`、`wait_for_device`、`list_pages`、`select_page`、`take_snapshot`、`take_screenshot`、操作类工具、`navigate_page`、`list_console_messages` / `list_network_requests`（page 或 session 范围）、`get_session_timeline`、`wait_for_page`、`wait_for_control`、`evaluate_script`（一期先开放，二期纳入权限分级）；每次工具返回都附带会话变化；跟随模式 |
 | 控制台 | Vite + React + shadcn（Base UI）；管理员登录（单账号或账号密码）；项目和接入 Key；接入验证（等待上线 → 已上线 → 测试连接，显示往返耗时和快照预览，并给出常见错误的原因）；API Key 管理；在线设备列表（求助中的设备置顶、实时刷新）；SDK 接入代码和 MCP 接入命令一键复制 |
 | App 接入 | 原生注入的示例代码和文档（iOS `WKUserScript`、Android `addDocumentStartJavaScript`），带 deviceId 注入和截图桥示例；在 iOS、Android 真机上用示例壳 App 验证 |
-| 交付与测试 | 部署到 hulk（`remote-webview-debugger.hulk.loki.zaneliu.me`）；多页面演示站点；Playwright 端到端测试（WebKit 模拟 iPhone、Chromium 模拟 Pixel）；真机冒烟测试 |
+| 交付与测试 | 部署到一台测试服务器（`deploy/platform`：Docker Compose + Caddy）；多页面演示站点；Playwright 端到端测试（WebKit 模拟 iPhone、Chromium 模拟 Pixel）；真机冒烟测试 |
 
 **验收**：
 
@@ -555,7 +555,7 @@ remote-webview-debugger/
 3. 用户点求助浮标后，控制台和 `list_devices` 立即显示「求助中」。
 4. 同一设备的 4 个页面（列表、详情、结算、新标签页）都能在 `list_pages` 里看到；agent 的操作打开新页面后会自动跟随，工具返回里会提示页面变化。
 5. agent 操作时，用户点击无效，光圈正常显示；用户接管后 agent 的操作被拒绝，交还后 agent 继续。
-6. 一次点击端到端耗时小于 1 秒（开发机经 hulk 到真机）。
+6. 一次点击端到端耗时小于 1 秒（开发机经网关到真机）。
 7. 用 4 个页面复现一个跨页面 bug（结算页报错的根因在详情页）。
 
 **一期不做**：用户授权与接入确认、权限分级、审计、多节点、完整原生 SDK、推送唤醒、成员和角色。

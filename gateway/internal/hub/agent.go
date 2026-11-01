@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/ids"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/store"
 )
 
 // Session is what a tool call works with: the agent, its device and the page

@@ -1,4 +1,4 @@
-module github.com/zaneliu/remote-webview-debugger/gateway
+module github.com/ZaneL1u/remote-webview-debugger/gateway
 
 go 1.26.5
 

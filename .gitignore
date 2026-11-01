@@ -1,3 +1,23 @@
+# --- Remote Debugger platform ---
+# Secrets and local state: never commit
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.pem
+*.key
+.local/
+# Build and test output
+gateway/bin/
+deploy/platform/rwd
+sdk/dist/
+console/dist/
+test-results/
+playwright-report/
+console/mock/screenshots/
+.DS_Store
+
 # Logs
 logs
 *.log

@@ -29,8 +29,8 @@ open examples/mock-app/build/RWDMockApp.app
 
 第一次打开会弹「设置网关与接入 Key」：
 
-1. 打开控制台 <https://remote-webview-debugger.hulk.loki.zaneliu.me/>，用 owner 账号登录（账号和密码见 hulk 上 `~/rwd-platform/.env` 的 `RWD_ADMIN_EMAIL` / `RWD_ADMIN_PASSWORD`）。
-2. 新建项目，复制「接入 Key」（`rwd_pk_…`）填进 App；网关地址保持默认。
+1. 打开你部署的网关控制台（例如 `https://rwd.example.com/`），用 owner 账号登录（`RWD_ADMIN_EMAIL` / `RWD_ADMIN_PASSWORD`，见 `deploy/platform`）。
+2. 新建项目，复制「接入 Key」（`rwd_pk_…`）填进 App，网关地址填你的 `https://…/v1`。
 3. 在 App 右上角 ⋯ →「开启远程排查…」，同意授权。状态条会显示设备码，控制台「接入验证」里能看到设备上线。
 
 命令行也可以直接带参数（会记住）：`RWDMockApp --gateway https://…/v1 --key rwd_pk_… --user my-user --consent`。

@@ -81,6 +81,8 @@ export interface RunOptions {
    * still change it in the floating window.
    */
   lockScreen?: boolean
+  /** Our UI's look: 'auto' (default) follows the page background, 'system' the OS, or fixed 'light' / 'dark'. */
+  theme?: 'auto' | 'system' | 'light' | 'dark'
 }
 
 export type Status = 'idle' | LinkState
@@ -393,6 +395,7 @@ export function run(gatewayUrl: string, appKey: string, opts: RunOptions = {}): 
   const ui = new Ui({
     helpButton: !!opts.helpButton,
     lockScreen: opts.lockScreen !== false,
+    theme: opts.theme,
     onSettings: () => {
       if (session) lock().set(session.control === 'agent' && session.ui.lockScreen())
     },

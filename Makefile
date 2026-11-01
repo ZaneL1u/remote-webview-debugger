@@ -72,6 +72,13 @@ sdk:
 console:
 	cd console && npm ci && npm run build
 
+.PHONY: check
+# What CI runs for the platform (gateway, page SDK, console).
+check:
+	cd gateway && test -z "$$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...
+	cd sdk && npm run typecheck && npm run build && npm test
+	cd console && npm run typecheck && npm run build
+
 # Embeds sdk/dist/sdk.js and console/dist into the binary.
 gateway:
 	gateway/scripts/embed.sh stage console/dist sdk/dist/sdk.js

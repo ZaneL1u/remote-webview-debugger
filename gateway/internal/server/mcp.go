@@ -12,11 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/hub"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/ids"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/hub"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
 )
 
 const instructions = `remote-webview-debugger 让你调试真实用户手机里的 WebView 页面。

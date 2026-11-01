@@ -3,7 +3,7 @@ package hub
 import (
 	"fmt"
 
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/store"
 )
 
 // methodLevel is the minimum level each page RPC needs (docs/protocol.md §8).

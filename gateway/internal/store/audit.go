@@ -7,7 +7,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/ids"
 )
 
 // --- device invites ---

@@ -1,0 +1,152 @@
+name: Platform
+
+on:
+  push:
+    branches: [master, main, 'feat/**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: platform-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gateway:
+    name: Gateway (Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test -race -count=1 ./...
+
+  gateway-postgres:
+    name: Gateway on Postgres
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: rwd
+          POSTGRES_DB: rwd
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
+      - name: go test (Postgres)
+        working-directory: gateway
+        env:
+          RWD_TEST_DATABASE_URL: postgres://postgres:rwd@127.0.0.1:5432/rwd?sslmode=disable
+        run: go test -race -count=1 ./internal/server/
+
+  sdk:
+    name: Page SDK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Apply the chobitsu patch stack
+        run: |
+          sudo apt-get update && sudo apt-get install -y wget
+          wget -q https://github.com/stacked-git/stgit/releases/download/v2.6.1/stgit_2.6.1-1_amd64.deb
+          sudo apt-get install -y ./stgit_2.6.1-1_amd64.deb
+          git config --global user.name "ci" && git config --global user.email "ci@localhost"
+          cd packages/chobitsu && git checkout master && stg init && stg import -S ../../patches/chobitsu/series
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: sdk/package-lock.json
+      - run: npm ci
+        working-directory: sdk
+      - run: npm run typecheck
+        working-directory: sdk
+      - run: npm run build
+        working-directory: sdk
+      - name: Size budget (gzip < 80 KB)
+        working-directory: sdk
+        run: |
+          size=$(gzip -9c dist/sdk.js | wc -c)
+          echo "sdk.js gzip: $size bytes"
+          test "$size" -lt 81920
+      - run: npx playwright install --with-deps chromium webkit
+        working-directory: sdk
+      - run: npm test
+        working-directory: sdk
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: sdk-test-results
+          path: sdk/test-results/
+
+  console:
+    name: Console
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: console
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: e2e against the mock gateway
+        run: |
+          node mock/server.mjs &
+          for i in $(seq 30); do curl -fs http://127.0.0.1:4180/ >/dev/null && break; sleep 1; done
+          npm run test:e2e
+
+  image:
+    name: Docker image
+    runs-on: ubuntu-latest
+    needs: [gateway, sdk, console]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Apply the chobitsu patch stack
+        run: |
+          sudo apt-get update && sudo apt-get install -y wget
+          wget -q https://github.com/stacked-git/stgit/releases/download/v2.6.1/stgit_2.6.1-1_amd64.deb
+          sudo apt-get install -y ./stgit_2.6.1-1_amd64.deb
+          git config --global user.name "ci" && git config --global user.email "ci@localhost"
+          cd packages/chobitsu && git checkout master && stg init && stg import -S ../../patches/chobitsu/series
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: gateway/go.mod
+      - name: Build the gateway binary (embeds SDK + console)
+        run: make sdk console && make gateway GOOS=linux GOARCH=amd64
+      - name: Build the image
+        run: |
+          cp gateway/bin/rwd-linux-amd64 deploy/platform/rwd
+          docker build -t remote-webview-debugger:ci deploy/platform

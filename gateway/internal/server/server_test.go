@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/hub"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/ids"
+	"github.com/ZaneL1u/remote-webview-debugger/gateway/internal/store"
 	"github.com/coder/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/hub"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
 )
 
 type fixture struct {

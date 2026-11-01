@@ -73,3 +73,26 @@ test('run({ lockScreen: false }) sets the default', async ({ page, gw }) => {
   await expect(page.locator('#__rwd .glow')).toBeVisible()
   await expect(page.locator('#__rwd .overlay')).toBeHidden()
 })
+
+test('theme follows the page: light glass on a light page, dark on a dark one; option overrides', async ({ page, gw }) => {
+  await openDemo(page, gw)
+  const host = page.locator('#__rwd')
+  await expect(host).toHaveAttribute('data-theme', 'light')
+  const bg = () => page.locator('#__rwd .pill').evaluate(el => getComputedStyle(el).backgroundColor)
+  await expect.poll(bg).toMatch(/rgba\(255, 255, 255/)
+  await page.evaluate(() => {
+    document.body.style.background = '#111'
+    ;(window as any).RemoteWebviewDebugger.help(false)
+  })
+  await expect(host).toHaveAttribute('data-theme', 'dark')
+  await expect.poll(bg).toMatch(/rgba\(12, 14, 20/)
+})
+
+test('run({ theme: "dark" }) keeps dark glass on a light page; switches are compact', async ({ page, gw }) => {
+  await openFixture(page, gw, { theme: 'dark' })
+  await expect(page.locator('#__rwd')).toHaveAttribute('data-theme', 'dark')
+  await page.locator('#__rwd .pill .brand').tap()
+  const sw = (await page.locator('#__rwd .win .sw').first().boundingBox())!
+  expect(sw.width).toBeLessThanOrEqual(32)
+  expect(sw.height).toBeLessThanOrEqual(20)
+})
