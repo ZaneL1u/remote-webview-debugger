@@ -443,7 +443,7 @@ event: ping          data: {}                  每 25 秒
 - 新工具：
   - `wait_for_event(kind?, page?, timeoutSec?)`：等待下一条匹配的时间线事件（kind 取 §4 的取值）。
   - `batch_actions(actions: [{tool, args}], stopOnError?: true)`：按顺序执行多个交互类工具（`click`、`fill`、`type_text`、`press_key`、`select_option`、`hover`、`scroll`、`wait_for`），一次返回所有结果。
-  - `set_task(title, steps?, current?)`：在设备顶部显示 agent 的任务名和规划步骤（最多 8 步，`current` 为进行中的步骤序号，等于步骤数表示完成）。网关向设备所有页面推送 `{"t":"task","task":{title, steps, current, agent} | null}`，新连上的页面在 `welcome.task` 里拿到；agent 断开或被替换时推送 `null`。`Device.task` 同步给控制台。
+  - `set_task(title, steps?, current?)`：在设备顶部显示 agent 的任务名和规划步骤（最多 12 步，`current` 为进行中的步骤序号，等于步骤数表示完成）。网关向设备所有页面推送 `{"t":"task","task":{title, steps, current, agent} | null}`，新连上的页面在 `welcome.task` 里拿到；agent 断开或被替换时推送 `null`。`Device.task` 同步给控制台。
   - `find_elements(text?, role?, name?, limit?, page?)`：observe，调 `rwd.query`，按文字/角色/名称找元素并返回 ref，省去整份快照。
   - `get_storage(area)`：advanced。
 - `get_network_request` 和 `evaluate_script` 改为 advanced。

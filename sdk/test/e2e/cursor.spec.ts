@@ -90,3 +90,38 @@ test('a click reaches the listener on a child of the ref element', async ({ page
   await rpc(gw, s.pageId!, 'rwd.click', { ref: refOf(snap, 'group', '反馈入口') })
   await expect(page).toHaveTitle('clicked')
 })
+
+test('under the agent lock the user can scroll the step list and use 接管 / 结束; big buttons, red 结束', async ({ page, gw, browserName }) => {
+  const s = await openDemo(page, gw)
+  gw.setControl(s.deviceId!, 'agent')
+  gw.setTask(s.deviceId!, {
+    title: '完整回归一遍下单流程',
+    steps: ['打开商品列表', '进入商品详情', '选择规格', '修改数量', '加入购物车', '去结算', '核对金额', '提交订单前停下'],
+    current: 6,
+  })
+  const list = page.locator('#__rwd .task ol')
+  await expect(list).toBeVisible()
+  const dims = await list.evaluate(el => ({ sh: el.scrollHeight, ch: el.clientHeight, top: el.scrollTop }))
+  expect(dims.sh).toBeGreaterThan(dims.ch)
+  // The current step was scrolled into view.
+  expect(dims.top).toBeGreaterThan(0)
+  await expect(page.locator('#__rwd .task li.now')).toBeInViewport()
+
+  // Trusted scrolling on the list works (the lock lets our own controls through);
+  // the page itself does not move.
+  const pageY = await page.evaluate(() => window.scrollY)
+  if (browserName === 'chromium') {
+    const box = (await list.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.wheel(0, -400)
+    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(0)
+  }
+  expect(await page.evaluate(() => window.scrollY)).toBe(pageY)
+
+  // Big, tappable controls; 结束 is a red button.
+  for (const action of ['takeover', 'end']) {
+    const b = (await page.locator(`#__rwd .bar [data-action=${action}]`).boundingBox())!
+    expect(b.height).toBeGreaterThanOrEqual(44)
+  }
+  expect(await page.locator('#__rwd .bar [data-action=end]').evaluate(el => getComputedStyle(el).backgroundColor)).toBe('rgb(239, 68, 68)')
+})

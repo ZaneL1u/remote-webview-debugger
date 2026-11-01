@@ -271,7 +271,7 @@ type FindIn struct {
 
 type TaskIn struct {
 	Title   string   `json:"title" jsonschema:"任务名，简短，例如「周数据与反馈排查」"`
-	Steps   []string `json:"steps,omitempty" jsonschema:"规划的步骤，每步一句话，最多 8 步，例如「找到周切换的功能」"`
+	Steps   []string `json:"steps,omitempty" jsonschema:"规划的步骤，每步一句话，最多 12 步，例如「找到周切换的功能」"`
 	Current int      `json:"current,omitempty" jsonschema:"当前正在做的步骤序号，从 0 开始；等于步骤数表示全部完成"`
 }
 
@@ -464,7 +464,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 			}
 			steps := []string{}
 			for _, st := range in.Steps {
-				if st = clipRunes(strings.TrimSpace(st), 28); st != "" && len(steps) < 8 {
+				if st = clipRunes(strings.TrimSpace(st), 28); st != "" && len(steps) < 12 {
 					steps = append(steps, st)
 				}
 			}

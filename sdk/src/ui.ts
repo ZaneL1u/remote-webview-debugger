@@ -142,7 +142,7 @@ const CSS = `
 .btn.light { background: #fff; color: #0b0d12; }
 .btn.accent { background: ${ACCENT}; color: #fff; }
 .btn.ghost { background: rgba(255, 255, 255, .08); color: rgba(255, 255, 255, .9); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
-.btn.stop { background: rgba(239, 68, 68, .14); color: #fca5a5; box-shadow: inset 0 0 0 1px rgba(239, 68, 68, .35); }
+.btn.stop { background: #ef4444; color: #fff; box-shadow: 0 6px 16px rgba(239, 68, 68, .35); }
 .btn.help { background: #f59e0b; color: #0b0d12; padding: 4px 10px; }
 .btn.help.on { background: rgba(245, 158, 11, .18); color: #fcd34d; }
 
@@ -150,7 +150,7 @@ const CSS = `
 .bar {
   position: fixed; z-index: 3; left: 50%; transform: translateX(-50%);
   bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-  display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 16px; border-radius: 999px;
+  display: flex; align-items: center; gap: 12px; padding: 7px 7px 7px 18px; border-radius: 999px;
   white-space: nowrap; pointer-events: none; max-width: calc(100vw - 24px);
   user-select: none; -webkit-user-select: none;
   opacity: 0; visibility: hidden; transform: translate(-50%, 18px) scale(.96);
@@ -160,9 +160,10 @@ const CSS = `
   pointer-events: auto; opacity: 1; visibility: visible; transform: translateX(-50%);
   transition: opacity .22s ease, transform .3s cubic-bezier(.2, .9, .2, 1);
 }
-.bar .status { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 600; letter-spacing: .3px; }
+.bar .status { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 650; letter-spacing: .3px; }
 .bar .who { color: rgba(255, 255, 255, .5); font-weight: 500; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
-.bar .acts { display: flex; gap: 6px; }
+.bar .acts { display: flex; gap: 8px; }
+.bar .btn { min-width: 78px; min-height: 46px; padding: 12px 22px; font-size: 15px; line-height: 20px; font-weight: 700; text-align: center; }
 
 /* task card */
 .task {
@@ -190,7 +191,13 @@ const CSS = `
 .task .title { margin-top: 8px; font-size: 16px; line-height: 22px; font-weight: 700; letter-spacing: .2px; }
 .task .track { margin-top: 8px; height: 3px; border-radius: 3px; background: rgba(255, 255, 255, .1); overflow: hidden; }
 .task .fill { height: 100%; width: 0; background: ${ACCENT}; box-shadow: 0 0 8px ${ACCENT}; transition: width .35s cubic-bezier(.2, .9, .2, 1); }
-.task ol { list-style: none; margin: 10px 0 0; padding: 0; }
+.task ol {
+  list-style: none; margin: 10px -6px 0 0; padding: 0 6px 0 0;
+  max-height: min(26vh, 134px); overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch; touch-action: pan-y; scrollbar-width: thin;
+}
+.task ol.more { -webkit-mask-image: linear-gradient(#000 82%, transparent); mask-image: linear-gradient(#000 82%, transparent); }
+.task ol.more.end { -webkit-mask-image: none; mask-image: none; }
 .task li { display: flex; align-items: flex-start; gap: 10px; padding: 4px 0; color: rgba(255, 255, 255, .42); }
 .task .mark {
   position: relative; flex: none; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%;
@@ -358,6 +365,8 @@ export class Ui {
   private help = false
   private agent = 'AI'
   private task: AgentTask | null = null
+  private taskKey = ''
+  private taskPct = 0
   private dragged = false
   private dialogs: HTMLElement[] = []
 
@@ -740,7 +749,15 @@ export class Ui {
     const min = read('sessionStorage', TASK_KEY) === '1'
     el.className = `task glass${show ? ' on' : ''}${min ? ' min' : ''}`
     // Keep the last content while it fades out.
-    if (!task || !show) return
+    if (!task || !show) {
+      this.taskKey = ''
+      return
+    }
+    // Rebuild only when the task changes, so the user's scroll position in
+    // the step list and the progress animation survive unrelated renders.
+    const key = JSON.stringify([task.title, task.steps, task.current, task.agent || this.agent, min])
+    if (key === this.taskKey) return
+    this.taskKey = key
     clear(el)
     const total = task.steps.length
     const current = Math.max(0, Math.min(task.current | 0, total))
@@ -752,7 +769,11 @@ export class Ui {
     if (total) {
       const track = make('div', 'track', '', el)
       const fill = make('div', 'fill', '', track)
-      fill.style.width = `${Math.round((current / total) * 100)}%`
+      const pct = Math.round((current / total) * 100)
+      fill.style.width = `${this.taskPct}%`
+      void fill.offsetWidth
+      fill.style.width = `${pct}%`
+      this.taskPct = pct
       const list = make('ol', '', '', el)
       task.steps.forEach((step, i) => {
         const li = make('li', i < current ? 'done' : i === current ? 'now' : '', '', list)
@@ -760,6 +781,16 @@ export class Ui {
         if (i < current) mark.innerHTML = CHECK
         make('span', '', step, li)
       })
+      // Scrollable when long; keep the current step in view and fade the
+      // bottom edge while more steps are below.
+      const edge = () => list.classList.toggle('end', list.scrollTop + list.clientHeight >= list.scrollHeight - 2)
+      if (list.scrollHeight > list.clientHeight + 2) {
+        list.classList.add('more')
+        const now = list.querySelector('.now') as HTMLElement | null
+        if (now) list.scrollTop = Math.max(0, now.offsetTop - list.offsetTop - list.clientHeight / 2 + now.offsetHeight / 2)
+        edge()
+        list.addEventListener('scroll', edge, { passive: true })
+      }
       if (min && current < total) make('div', 'agent', `→ ${task.steps[current]}`, el)
     }
   }
