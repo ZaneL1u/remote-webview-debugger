@@ -22,9 +22,10 @@ test('agent cursor: on screen while operating, glides quickly to each target and
   expect(took).toBeGreaterThanOrEqual(80)
   expect(took).toBeLessThan(1500)
   await expect(page.locator('#qty')).toHaveValue('2')
-  const at = await cursor.evaluate(el => new DOMMatrix(getComputedStyle(el).transform))
-  expect(Math.abs(at.e - (box.x + box.width / 2))).toBeLessThan(3)
-  expect(Math.abs(at.f - (box.y + box.height / 2))).toBeLessThan(3)
+  // The click waited for the glide; the transition's last frame may still be painting.
+  const at = () => cursor.evaluate(el => new DOMMatrix(getComputedStyle(el).transform))
+  await expect.poll(async () => Math.abs((await at()).e - (box.x + box.width / 2))).toBeLessThan(3)
+  await expect.poll(async () => Math.abs((await at()).f - (box.y + box.height / 2))).toBeLessThan(3)
   await expect(page.locator('#__rwd .ripple')).not.toHaveCount(0)
   // No text on the pointer; it stays between actions.
   await expect(page.locator('#__rwd .cursor .tag')).toHaveCount(0)

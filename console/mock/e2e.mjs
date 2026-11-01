@@ -36,6 +36,8 @@ const viewports = [
 const expectedFailures = [
   [401, /\/v1\/api\/me$/],
   [401, /\/v1\/api\/auth\/login$/],
+  // The gateway-status poll in flight while the user logs out.
+  [401, /\/v1\/api\/status$/],
   [503, /\/v1\/api\/stream(\?|$)/],
   [503, /\/v1\/api\/status$/],
   [400, /\/v1\/api\/me\/password$/],

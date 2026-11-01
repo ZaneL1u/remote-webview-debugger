@@ -20,7 +20,7 @@ ci:
 
 .PHONY: stg-import
 stg-import:
-	cd packages/chrome-devtools-mcp && git checkout main && stg init && stg import -S ../../patches/chrome-devtools-mcp/series
+	cd packages/chrome-devtools-mcp && git checkout -B main $$(sed -n 's/.*applies on Git commit //p' ../../patches/chrome-devtools-mcp/series) && stg init && stg import -S ../../patches/chrome-devtools-mcp/series
 
 .PHONY: install-deps
 install-deps:
