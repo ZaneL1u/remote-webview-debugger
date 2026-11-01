@@ -21,12 +21,13 @@ test('agent cursor: on screen while operating, glides quickly to each target and
   const took = Date.now() - started
   expect(took).toBeGreaterThanOrEqual(80)
   expect(took).toBeLessThan(1500)
+  // The tap ripples right away (it is short-lived).
+  await expect(page.locator('#__rwd .ripple')).not.toHaveCount(0)
   await expect(page.locator('#qty')).toHaveValue('2')
   // The click waited for the glide; the transition's last frame may still be painting.
   const at = () => cursor.evaluate(el => new DOMMatrix(getComputedStyle(el).transform))
   await expect.poll(async () => Math.abs((await at()).e - (box.x + box.width / 2))).toBeLessThan(3)
   await expect.poll(async () => Math.abs((await at()).f - (box.y + box.height / 2))).toBeLessThan(3)
-  await expect(page.locator('#__rwd .ripple')).not.toHaveCount(0)
   // No text on the pointer; it stays between actions.
   await expect(page.locator('#__rwd .cursor .tag')).toHaveCount(0)
   await page.waitForTimeout(1200)

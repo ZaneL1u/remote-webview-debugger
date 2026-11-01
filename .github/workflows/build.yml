@@ -1,8 +1,8 @@
-name: Build
+# Legacy local relay (packages/chrome-devtools-mcp + chii, applied from the
+# stgit patch stack). The platform has its own workflow (platform.yml).
+name: Build (legacy relay)
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 jobs:
