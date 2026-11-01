@@ -179,7 +179,8 @@ export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}
     return null
   }
 
-  function rpc(sel, method, params = {}, timeoutMs = 15_000) {
+  // Like the gateway: click / press may wait for the user to confirm (45 s).
+  function rpc(sel, method, params = {}, timeoutMs = method === 'rwd.click' || method === 'rwd.press' ? 45_000 : 15_000) {
     const page = findPage(sel)
     if (!page || !page.connected) return Promise.reject(new Error(`mock gateway: page ${JSON.stringify(sel)} not connected`))
     const d = device(page.deviceId)
