@@ -432,6 +432,9 @@ func (h *Hub) attach(ctx context.Context, projectID string, hello *Hello, c *Con
 		"control": map[string]any{"state": d.Control, "agent": agent, "level": level},
 		"level":   level, "resume": resume, "config": pageConfig(project.Policy, rec.UserID),
 	}
+	if d.agent != nil && d.Task != nil {
+		welcome["task"] = d.Task
+	}
 	if issued != "" {
 		welcome["deviceToken"] = issued
 	}

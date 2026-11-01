@@ -6,11 +6,11 @@ test('agent state: overlay swallows real taps, rwd.click still works', async ({ 
   const pageId = s.pageId!
 
   gw.setControl(s.deviceId!, 'observe')
-  await expect(page.locator('#__rwd .pill')).toContainText('AI 正在查看')
+  await expect(page.locator('#__rwd .bar')).toContainText('AI 查看中')
   await expect(page.locator('#__rwd .overlay')).toBeHidden()
 
   gw.setControl(s.deviceId!, 'agent')
-  await expect(page.locator('#__rwd .pill')).toContainText('AI 操作中')
+  await expect(page.locator('#__rwd .bar')).toContainText('AI 操作中')
   await expect(page.locator('#__rwd .overlay')).toBeVisible()
   await expect(page.locator('#__rwd .glow')).toBeVisible()
   expect(await status(page)).toMatchObject({ control: 'agent' })
@@ -46,7 +46,8 @@ test('takeover, handback and end send control messages', async ({ page, gw }) =>
   await expect(page.locator('#name')).toHaveText('智能手环 6')
   gw.setControl(s.deviceId!, 'agent')
   const pill = page.locator('#__rwd .pill')
-  await expect(pill).toContainText('AI 操作中')
+  const bar = page.locator('#__rwd .bar')
+  await expect(bar).toContainText('AI 操作中')
 
   // The agent cannot press our buttons (they are skipped by hit testing and
   // only react to trusted events).
@@ -59,7 +60,7 @@ test('takeover, handback and end send control messages', async ({ page, gw }) =>
   await page.locator('#__rwd [data-action=takeover]').tap()
   await gw.waitFor(() => gw.messages('control', pageId).length === 1, 5000, 'takeover')
   expect(gw.messages('control', pageId)[0]).toEqual({ t: 'control', action: 'takeover' })
-  await expect(pill).toContainText('你已接管')
+  await expect(bar).toContainText('你在操作')
   await expect(page.locator('#__rwd .overlay')).toBeHidden()
   await expect(page.locator('#__rwd .glow')).toBeVisible()
 
@@ -79,7 +80,7 @@ test('takeover, handback and end send control messages', async ({ page, gw }) =>
   await page.locator('#__rwd [data-action=handback]').tap()
   await gw.waitFor(() => gw.messages('control', pageId).length === 2, 5000, 'handback')
   expect(gw.messages('control', pageId)[1]).toEqual({ t: 'control', action: 'handback' })
-  await expect(pill).toContainText('AI 操作中')
+  await expect(bar).toContainText('AI 操作中')
 
   await page.locator('#__rwd [data-action=end]').tap()
   await gw.waitFor(() => gw.messages('control', pageId).length === 3, 5000, 'end')

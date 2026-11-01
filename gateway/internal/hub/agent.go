@@ -199,6 +199,10 @@ func (h *Hub) Connect(ctx context.Context, a *Agent, ref string, follow bool, wa
 		other.device, other.pageID = nil, ""
 		other.notes = append(other.notes, "设备被另一个 AI 接管")
 	}
+	if d.Task != nil && d.agent != a {
+		d.Task = nil
+		d.broadcast(taskMsg(nil))
+	}
 	a.Follow = follow
 	a.device = d
 	a.Level = level
@@ -570,4 +574,25 @@ func (h *Hub) WaitEvent(ctx context.Context, a *Agent, kind, page string) (*Even
 			return nil, fmt.Errorf("等待超时，没有出现符合条件的事件")
 		}
 	}
+}
+
+// SetTask shows the agent's job and plan at the top of every page of its
+// device (nil clears it).
+func (h *Hub) SetTask(a *Agent, t *Task) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	d := a.device
+	if d == nil {
+		return ErrNoDevice
+	}
+	if t != nil {
+		t.Agent = a.Name
+		if d.Task == nil || d.Task.Title != t.Title {
+			d.addEvent("", "agent", fmt.Sprintf("AI 开始任务「%s」（%d 步）", t.Title, len(t.Steps)))
+		}
+	}
+	d.Task = t
+	d.broadcast(taskMsg(t))
+	d.notify()
+	return nil
 }

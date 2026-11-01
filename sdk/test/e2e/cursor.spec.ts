@@ -1,49 +1,74 @@
 import { test, expect, openDemo, rpc, snapshot, refOf } from './fixtures'
 
-test('agent cursor: shown while operating, glides to each target, labels the action and taps', async ({ page, gw }) => {
+test('agent cursor: on screen while operating, glides quickly to each target and taps', async ({ page, gw }) => {
   const s = await openDemo(page, gw, 'detail.html?id=1&key=rwd_pk_test0000000000000000000', '')
   const pageId = s.pageId!
   const cursor = page.locator('#__rwd .cursor')
 
   gw.setControl(s.deviceId!, 'observe')
-  await expect(page.locator('#__rwd .pill')).toContainText('AI 正在查看')
+  await expect(page.locator('#__rwd .bar')).toContainText('AI 查看中')
   await expect(page.locator('#__rwd .glow')).toBeHidden()
   await expect(cursor).not.toHaveClass(/\bon\b/)
 
   gw.setControl(s.deviceId!, 'agent')
   await expect(page.locator('#__rwd .glow')).toBeVisible()
-  // On screen as soon as the agent operates, labelled with its name.
   await expect(cursor).toHaveClass(/\bon\b/)
-  await expect(page.locator('#__rwd .cursor .tag')).toHaveText('测试 Agent')
 
   const snap = await snapshot(gw, pageId)
-  const plus = page.locator('#plus')
-  const box = (await plus.boundingBox())!
+  const box = (await page.locator('#plus').boundingBox())!
   const started = Date.now()
   await rpc(gw, pageId, 'rwd.click', { ref: refOf(snap, 'button', '增加数量') })
-  // The click waited for the pointer to arrive (a visible glide, kept short).
-  expect(Date.now() - started).toBeGreaterThanOrEqual(150)
+  const took = Date.now() - started
+  expect(took).toBeGreaterThanOrEqual(80)
+  expect(took).toBeLessThan(1500)
   await expect(page.locator('#qty')).toHaveValue('2')
-
-  await expect(cursor).toHaveClass(/\bon\b/)
-  await expect(page.locator('#__rwd .cursor .tag')).toHaveText('点击「增加数量」')
   const at = await cursor.evaluate(el => new DOMMatrix(getComputedStyle(el).transform))
   expect(Math.abs(at.e - (box.x + box.width / 2))).toBeLessThan(3)
   expect(Math.abs(at.f - (box.y + box.height / 2))).toBeLessThan(3)
   await expect(page.locator('#__rwd .ripple')).not.toHaveCount(0)
-
-  // Filling a field moves the pointer there with an 输入 label.
-  await rpc(gw, pageId, 'rwd.fill', { ref: refOf(snap, 'spinbutton', '数量'), value: '5' })
-  await expect(page.locator('#__rwd .cursor .tag')).toHaveText('输入「数量」')
-  // Between actions it stays where it is and shows the agent again.
-  await expect(page.locator('#__rwd .cursor .tag')).toHaveText('测试 Agent', { timeout: 4000 })
+  // No text on the pointer; it stays between actions.
+  await expect(page.locator('#__rwd .cursor .tag')).toHaveCount(0)
+  await page.waitForTimeout(1200)
   await expect(cursor).toHaveClass(/\bon\b/)
 
-  // The user takes over: pointer and breathing glow go away.
   gw.setControl(s.deviceId!, 'user')
   await expect(cursor).not.toHaveClass(/\bon\b/)
-  await expect(page.locator('#__rwd .glow')).toBeVisible() // static amber, no breathing
+  await expect(page.locator('#__rwd .bar')).toContainText('你在操作')
   expect(await page.locator('#__rwd .glow').evaluate(el => getComputedStyle(el).animationName)).toBe('none')
+})
+
+test('task card at the top while an agent is attached; bottom bar centered', async ({ page, gw }) => {
+  const s = await openDemo(page, gw)
+  const card = page.locator('#__rwd .task')
+  gw.setControl(s.deviceId!, 'agent')
+  await expect(card).toBeHidden()
+  gw.setTask(s.deviceId!, {
+    title: '周数据与反馈排查',
+    steps: ['找到周切换的功能', '切换到上一周', '读取完整周进度信息', '查找吐槽与建议'],
+    current: 1,
+    agent: 'Claude',
+  })
+  await expect(card).toBeVisible()
+  await expect(card.locator('.title')).toHaveText('周数据与反馈排查')
+  await expect(card.locator('.count')).toHaveText('2/4')
+  await expect(card.locator('li.done')).toHaveText('找到周切换的功能')
+  await expect(card.locator('li.now')).toHaveText('切换到上一周')
+  await expect(card.locator('li:not(.done):not(.now)')).toHaveCount(2)
+
+  // The bottom bar sits centered at the bottom.
+  const bar = (await page.locator('#__rwd .bar').boundingBox())!
+  const vp = page.viewportSize()!
+  expect(Math.abs(bar.x + bar.width / 2 - vp.width / 2)).toBeLessThan(2)
+  expect(vp.height - (bar.y + bar.height)).toBeLessThan(60)
+
+  // A tap folds the card to the title and current step.
+  await card.tap()
+  await expect(card).toHaveClass(/\bmin\b/)
+  await expect(card.locator('ol')).toBeHidden()
+
+  // The agent leaving clears it.
+  gw.setControl(s.deviceId!, 'none')
+  await expect(card).toBeHidden()
 })
 
 test('a click reaches the listener on a child of the ref element', async ({ page, gw }) => {

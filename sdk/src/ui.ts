@@ -2,13 +2,16 @@ import { read, write } from './ids'
 
 // The SDK's on-page UI, all inside one shadow root whose host is
 // `.__chobitsu-hide__` + aria-hidden and sits outside <body>: invisible to the
-// agent's snapshot, DOM screenshots and hit testing.
+// agent's snapshot, DOM screenshots and hit testing. One visual language:
+// dark glass, hairline borders, a single electric-blue accent, no gradients.
 //
-//   pill      device code / state / buttons, translucent, draggable, snaps to
-//             the edges; hidden while idle when docked into eruda
+//   pill      idle: device code / help, translucent, draggable, snaps to the
+//             edges; hidden while docked into eruda
+//   bar       an agent is attached: bottom-center status + 接管 / 交还 / 结束
+//   task      top-center: the agent's task name, progress and planned steps
 //   overlay   full-screen, transparent, swallows input in `agent` state
-//   glow      breathing blue edge glow, only while the agent operates
-//   cursor    the agent's pointer: glides to each target, presses, ripples
+//   glow      breathing blue edge halo, only while the agent operates
+//   cursor    the agent's pointer, on screen for the whole operating session
 //   hl        brief outline around the element an agent action targets
 //   dialog    approval / confirmation (attach request, sensitive action);
 //             only trusted taps count, buttons arm after a short delay
@@ -17,6 +20,14 @@ import { read, write } from './ids'
 export type ControlState = 'none' | 'observe' | 'agent' | 'user'
 export type LinkView = 'connecting' | 'online' | 'offline'
 export type CursorKind = 'click' | 'hover' | 'focus' | 'select' | 'scroll' | 'drag' | 'drop'
+
+/** What the attached agent says it is doing (docs/protocol.md §11, set_task). */
+export interface AgentTask {
+  title: string
+  steps: string[]
+  current: number
+  agent?: string
+}
 
 export const BRAND = 'Remote Debugger'
 
@@ -45,123 +56,160 @@ export interface DialogHandle {
 }
 
 const POS_KEY = 'rwd:pill'
+const CURSOR_KEY = 'rwd:cursor'
+const TASK_KEY = 'rwd:task-min'
 const EDGE = 8
 // A tap that started before the dialog appeared must not answer it.
 const ARM_MS = 400
-// After an action the label shows what was done, then the agent's name again.
-const CURSOR_LABEL_MS = 2200
-const CURSOR_KEY = 'rwd:cursor'
 const FONT = `-apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif`
+const MONO = `ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace`
+const ACCENT = '#3b82f6'
 
-const VERBS: { [kind in CursorKind]: string } = {
-  click: '点击',
-  hover: '指向',
-  focus: '输入',
-  select: '选择',
-  scroll: '滚动',
-  drag: '拖动',
-  drop: '放到',
-}
-
-// The agent's pointer: a rounded navigation arrow in the brand gradient (the
-// multiplayer-cursor look, not a mouse pointer), tip at (0, 0).
+// The agent's pointer: a rounded navigation arrow, black with a white rim,
+// tip at (0, 0).
 const ARROW = `<svg class="arrow" viewBox="0 0 26 26" aria-hidden="true">
-<defs><linearGradient id="rwd-g" x1="0" y1="0" x2="1" y2="1">
-<stop offset="0" stop-color="#9b8bff"/><stop offset=".5" stop-color="#5d5cf5"/><stop offset="1" stop-color="#2e6cff"/>
-</linearGradient></defs>
 <path d="M3.2 1.6 L23.4 9.4 Q24.8 10 23.4 10.7 L14.6 14.6 L10.7 23.4 Q10 24.8 9.4 23.4 L1.6 3.2 Q1.1 1.1 3.2 1.6 Z"
- fill="url(#rwd-g)" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/>
+ fill="#0b0d12" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
 </svg>`
+
+const CHECK = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8.4 6.8 11 12 5.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 
 const CSS = `
 :host { all: initial; }
 * { box-sizing: border-box; }
-.pill, .btn { font: 500 12px/16px ${FONT}; }
+.glass {
+  background: rgba(10, 12, 18, .9); color: #fff;
+  border: 1px solid rgba(255, 255, 255, .1);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .28), inset 0 1px 0 rgba(255, 255, 255, .06);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5);
+}
+.pill, .bar, .btn { font: 500 12px/16px ${FONT}; }
+
+/* idle pill */
 .pill {
   position: fixed; z-index: 3; top: 0; left: 0;
-  display: flex; align-items: center; gap: 6px;
-  max-width: calc(100vw - ${EDGE * 2}px); padding: 6px 8px 6px 10px; border-radius: 999px;
-  background: rgba(22, 24, 32, .52); color: #fff; white-space: nowrap;
-  border: 1px solid rgba(255, 255, 255, .14);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
-  pointer-events: auto; touch-action: none; cursor: grab;
+  display: flex; align-items: center; gap: 7px;
+  max-width: calc(100vw - ${EDGE * 2}px); padding: 6px 8px 6px 11px; border-radius: 999px; white-space: nowrap;
+  pointer-events: auto; touch-action: none; cursor: grab; opacity: .78;
   user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
-  -webkit-backdrop-filter: blur(14px) saturate(1.4); backdrop-filter: blur(14px) saturate(1.4);
   transition: opacity .2s ease;
 }
-.pill.none { opacity: .72; }
-.pill.none:active, .pill.none:hover { opacity: 1; }
-.pill.docked { display: none; }
+.pill:active, .pill:hover { opacity: 1; }
+.pill.hidden { display: none; }
 .pill.snap { transition: left .2s ease, top .2s ease, opacity .2s ease; }
-.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #8e8e93; }
-.online .dot { background: #34c759; }
-.observe .dot { background: #6d8bff; }
-.agent .dot { background: #4c8dff; box-shadow: 0 0 8px 2px rgba(76, 141, 255, .8); animation: rwd-breathe 1.8s ease-in-out infinite; }
-.user .dot { background: #ff9f0a; }
-.label { overflow: hidden; text-overflow: ellipsis; }
 .brand { font-weight: 600; letter-spacing: .2px; }
-.code { font-variant-numeric: tabular-nums; letter-spacing: .5px; opacity: .85; }
-.btn {
-  flex: none; margin: 0; padding: 4px 10px; border: 0; border-radius: 999px;
-  background: #fff; color: #1d1d1f; cursor: pointer; pointer-events: auto;
-  -webkit-tap-highlight-color: transparent;
+.code { font: 500 12px/16px ${MONO}; letter-spacing: .5px; color: rgba(255, 255, 255, .7); }
+
+.dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #6b7280; }
+.online .dot { background: #22c55e; }
+.observe .dot { background: ${ACCENT}; }
+.agent .dot { background: ${ACCENT}; }
+.agent .dot::after, .task .now .mark::after {
+  content: ""; position: absolute; inset: -4px; border-radius: 50%;
+  border: 2px solid ${ACCENT}; animation: rwd-ping 1.4s cubic-bezier(.2, .6, .3, 1) infinite;
 }
-.btn.secondary { background: rgba(255, 255, 255, .2); color: #fff; }
-.btn.help { background: #ff9f0a; color: #fff; }
-.btn.help.on { background: rgba(255, 159, 10, .25); color: #ffd28a; }
+.user .dot { background: #f59e0b; }
+
+.btn {
+  flex: none; margin: 0; padding: 7px 14px; border: 0; border-radius: 999px;
+  font-weight: 600; letter-spacing: .2px; cursor: pointer; pointer-events: auto;
+  -webkit-tap-highlight-color: transparent; transition: transform .12s ease, background .15s ease;
+}
+.btn:active { transform: scale(.96); }
+.btn.light { background: #fff; color: #0b0d12; }
+.btn.accent { background: ${ACCENT}; color: #fff; }
+.btn.ghost { background: rgba(255, 255, 255, .08); color: rgba(255, 255, 255, .9); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+.btn.stop { background: rgba(239, 68, 68, .14); color: #fca5a5; box-shadow: inset 0 0 0 1px rgba(239, 68, 68, .35); }
+.btn.help { background: #f59e0b; color: #0b0d12; padding: 4px 10px; }
+.btn.help.on { background: rgba(245, 158, 11, .18); color: #fcd34d; }
+
+/* bottom bar while an agent is attached */
+.bar {
+  position: fixed; z-index: 3; left: 50%; transform: translateX(-50%);
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+  display: none; align-items: center; gap: 10px; padding: 6px 6px 6px 16px; border-radius: 999px;
+  white-space: nowrap; pointer-events: auto; max-width: calc(100vw - 24px);
+  user-select: none; -webkit-user-select: none;
+}
+.observe .bar, .agent .bar, .user .bar { display: flex; }
+.bar .status { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 600; letter-spacing: .3px; }
+.bar .who { color: rgba(255, 255, 255, .5); font-weight: 500; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
+.bar .acts { display: flex; gap: 6px; }
+
+/* task card */
+.task {
+  position: fixed; z-index: 3; left: 50%; transform: translateX(-50%);
+  top: calc(env(safe-area-inset-top, 0px) + 10px);
+  width: min(calc(100vw - 24px), 380px); padding: 12px 14px 12px; border-radius: 16px;
+  display: none; pointer-events: auto; cursor: pointer; font: 13px/18px ${FONT};
+  user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+}
+.task.on { display: block; animation: rwd-drop .28s cubic-bezier(.2, .9, .2, 1); }
+.task .top { display: flex; align-items: center; gap: 8px; }
+.task .tag {
+  flex: none; padding: 2px 6px; border-radius: 5px; font: 600 10px/14px ${MONO}; letter-spacing: 1px;
+  color: ${ACCENT}; background: rgba(59, 130, 246, .14); box-shadow: inset 0 0 0 1px rgba(59, 130, 246, .35);
+}
+.task .agent { flex: 1; min-width: 0; color: rgba(255, 255, 255, .5); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task .count { flex: none; font: 600 12px/16px ${MONO}; color: rgba(255, 255, 255, .6); }
+.task .title { margin-top: 8px; font-size: 16px; line-height: 22px; font-weight: 700; letter-spacing: .2px; }
+.task .track { margin-top: 8px; height: 3px; border-radius: 3px; background: rgba(255, 255, 255, .1); overflow: hidden; }
+.task .fill { height: 100%; width: 0; background: ${ACCENT}; box-shadow: 0 0 8px ${ACCENT}; transition: width .35s cubic-bezier(.2, .9, .2, 1); }
+.task ol { list-style: none; margin: 10px 0 0; padding: 0; }
+.task li { display: flex; align-items: flex-start; gap: 10px; padding: 4px 0; color: rgba(255, 255, 255, .42); }
+.task .mark {
+  position: relative; flex: none; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .25);
+}
+.task .done { color: rgba(255, 255, 255, .62); }
+.task .done .mark { background: ${ACCENT}; box-shadow: none; color: #fff; }
+.task .done .mark svg { width: 16px; height: 16px; display: block; }
+.task .now { color: #fff; font-weight: 600; }
+.task .now .mark { box-shadow: inset 0 0 0 2px ${ACCENT}; }
+.task .now .mark::before { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: ${ACCENT}; }
+.task.min ol { display: none; }
+.task.min .title { font-size: 14px; line-height: 20px; }
+
 .overlay {
   position: fixed; z-index: 1; top: 0; right: 0; bottom: 0; left: 0;
   display: none; background: transparent; pointer-events: auto; touch-action: none;
 }
-.glow {
-  position: fixed; z-index: 2; pointer-events: none; display: none; border-radius: 22px;
-  top: 0; right: 0; bottom: 0; left: 0;
-}
+.glow { position: fixed; z-index: 2; pointer-events: none; display: none; top: 0; right: 0; bottom: 0; left: 0; }
 .agent .overlay { display: block; }
-/* Only while the agent operates: a wide breathing halo, so the user sees at a
-   glance that the AI is driving and their input is paused. */
+/* Only while the agent operates: a strong, wide breathing halo, so the user
+   sees at a glance that the AI is driving and their input is paused. */
 .agent .glow {
   display: block;
   box-shadow:
-    inset 0 0 0 4px rgba(86, 150, 255, .95),
-    inset 0 0 28px 10px rgba(64, 140, 255, .65),
-    inset 0 0 90px 36px rgba(93, 92, 245, .32);
-  animation: rwd-glow 2.4s ease-in-out infinite;
+    inset 0 0 0 5px rgba(59, 130, 246, .95),
+    inset 0 0 36px 14px rgba(59, 130, 246, .8),
+    inset 0 0 140px 56px rgba(59, 130, 246, .42);
+  animation: rwd-glow 1.9s ease-in-out infinite;
 }
-.user .glow {
-  display: block;
-  box-shadow: inset 0 0 0 3px rgba(255, 159, 10, .9), inset 0 0 18px 4px rgba(255, 159, 10, .32);
-}
+.user .glow { display: block; box-shadow: inset 0 0 0 3px rgba(245, 158, 11, .9), inset 0 0 18px 4px rgba(245, 158, 11, .3); }
+
 .cursor {
   position: fixed; z-index: 3; top: 0; left: 0; width: 0; height: 0;
-  pointer-events: none; opacity: 0; will-change: transform;
+  pointer-events: none; opacity: 0; will-change: transform; transition: opacity .2s ease;
 }
 .cursor.on { opacity: 1; }
 .cursor .arrow {
   position: absolute; left: -2px; top: -2px; width: 26px; height: 26px; overflow: visible;
-  filter: drop-shadow(0 3px 6px rgba(40, 50, 160, .4)) drop-shadow(0 0 10px rgba(93, 92, 245, .35));
-  transform-origin: 2px 2px; transition: transform .14s ease;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .35)) drop-shadow(0 0 12px rgba(59, 130, 246, .45));
+  transform-origin: 2px 2px; transition: transform .09s ease-out;
 }
-.cursor.press .arrow { transform: scale(.78); }
-.cursor .tag {
-  position: absolute; left: 20px; top: 22px; max-width: 220px; padding: 4px 10px; border-radius: 4px 12px 12px 12px;
-  background: linear-gradient(135deg, rgba(143, 124, 255, .96), rgba(46, 108, 255, .96)); color: #fff;
-  font: 600 12px/16px ${FONT}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  box-shadow: 0 6px 16px rgba(46, 108, 255, .35); transition: max-width .2s ease;
-}
-.cursor.flip-x .tag { left: auto; right: 4px; border-radius: 12px 4px 12px 12px; }
-.cursor.flip-y .tag { top: auto; bottom: 6px; }
+.cursor.press .arrow { transform: scale(.82); }
 .ripple {
-  position: fixed; z-index: 3; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%;
-  border: 2px solid rgba(86, 150, 255, .95); background: rgba(76, 141, 255, .18); pointer-events: none;
-  animation: rwd-ripple .6s cubic-bezier(.2, .7, .3, 1) forwards;
+  position: fixed; z-index: 3; width: 40px; height: 40px; margin: -20px 0 0 -20px; border-radius: 50%;
+  border: 2px solid ${ACCENT}; background: rgba(59, 130, 246, .16); pointer-events: none;
+  animation: rwd-ripple .45s cubic-bezier(.2, .7, .3, 1) forwards;
 }
-.ripple.late { animation-delay: .14s; opacity: 0; }
 .hl {
   position: fixed; z-index: 2; pointer-events: none; border-radius: 6px;
-  outline: 2px solid rgba(76, 141, 255, .9); outline-offset: 2px; background: rgba(76, 141, 255, .1);
+  outline: 2px solid rgba(59, 130, 246, .9); outline-offset: 2px; background: rgba(59, 130, 246, .08);
   transition: opacity .25s ease;
 }
+
 .scrim {
   position: fixed; z-index: 4; top: 0; right: 0; bottom: 0; left: 0;
   display: flex; align-items: center; justify-content: center; padding: 16px;
@@ -181,18 +229,21 @@ const CSS = `
   margin: 0; font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
 }
 .choice { padding: 8px 10px; border: 1px solid #d2d2d7; border-radius: 10px; background: #fff; text-align: left; }
-.choice.on { border-color: #4c8dff; background: rgba(76, 141, 255, .1); }
-.acts { display: flex; gap: 8px; margin-top: 14px; }
-.acts button { flex: 1; padding: 10px; border: 0; border-radius: 10px; font-weight: 600; }
-.acts .deny { background: #f2f2f7; }
-.acts .allow { background: #4c8dff; color: #fff; }
+.choice.on { border-color: ${ACCENT}; background: rgba(59, 130, 246, .08); }
+.dlg .acts { display: flex; gap: 8px; margin-top: 14px; }
+.dlg .acts button { flex: 1; padding: 10px; border: 0; border-radius: 10px; font-weight: 600; }
+.dlg .acts .deny { background: #f2f2f7; }
+.dlg .acts .allow { background: ${ACCENT}; color: #fff; }
 .dlg button[disabled] { opacity: .5; }
-@keyframes rwd-breathe { 0%, 100% { opacity: .4; } 50% { opacity: 1; } }
-@keyframes rwd-glow { 0%, 100% { opacity: .38; } 50% { opacity: 1; } }
-@keyframes rwd-ripple { from { transform: scale(.2); opacity: 1; } to { transform: scale(1.7); opacity: 0; } }
+
+@keyframes rwd-ping { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.9); opacity: 0; } }
+@keyframes rwd-glow { 0%, 100% { opacity: .22; } 50% { opacity: 1; } }
+@keyframes rwd-ripple { from { transform: scale(.25); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
+@keyframes rwd-drop { from { transform: translate(-50%, -12px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
-  .agent .glow, .agent .dot { animation: none; opacity: .9; }
-  .pill.snap, .hl { transition: none; }
+  .agent .glow, .agent .dot::after, .task .now .mark::after { animation: none; }
+  .agent .glow { opacity: .9; }
+  .pill.snap, .hl, .task.on { transition: none; animation: none; }
 }
 `
 
@@ -202,28 +253,27 @@ const PANEL_CSS = `
 * { box-sizing: border-box; }
 .panel { padding: 14px; font: 13px/18px ${FONT}; color: inherit; }
 .head { display: flex; align-items: center; gap: 8px; }
-.logo { width: 22px; height: 22px; border-radius: 6px; flex: none;
-  background: linear-gradient(135deg, #8f7cff, #5d5cf5 55%, #2e6cff); }
+.logo { position: relative; width: 22px; height: 22px; border-radius: 6px; flex: none; background: #0b0d12; }
+.logo::after { content: ""; position: absolute; inset: 7px; border-radius: 50%; background: ${ACCENT}; }
 .name { font-weight: 600; font-size: 14px; }
 .status { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; opacity: .8; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #8e8e93; }
-.online .dot { background: #34c759; }
-.observe .dot { background: #6d8bff; }
-.agent .dot { background: #4c8dff; box-shadow: 0 0 8px 2px rgba(76, 141, 255, .8); }
-.user .dot { background: #ff9f0a; }
+.online .dot { background: #22c55e; }
+.observe .dot, .agent .dot { background: ${ACCENT}; }
+.user .dot { background: #f59e0b; }
 .card { margin-top: 12px; padding: 12px; border-radius: 10px;
   border: 1px solid rgba(127, 127, 127, .25); background: rgba(127, 127, 127, .08); }
 .k { font-size: 12px; opacity: .65; }
 .code { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
-.code b { font: 600 22px/28px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 1px; }
+.code b { font: 600 22px/28px ${MONO}; letter-spacing: 1px; }
 .state { margin-top: 10px; font-size: 13px; }
 .hint { margin-top: 8px; font-size: 12px; opacity: .65; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 button { margin: 0; padding: 7px 14px; border: 0; border-radius: 8px; font: 600 13px/18px ${FONT};
   cursor: pointer; -webkit-tap-highlight-color: transparent; }
-.primary { background: #5d5cf5; color: #fff; }
+.primary { background: ${ACCENT}; color: #fff; }
 .ghost { background: rgba(127, 127, 127, .16); color: inherit; }
-.warn { background: #ff9f0a; color: #fff; }
+.warn { background: #f59e0b; color: #0b0d12; }
 .small { padding: 4px 10px; font-size: 12px; }
 `
 
@@ -245,16 +295,17 @@ export class Ui {
   private root: ShadowRoot | HTMLElement
   private frame: HTMLElement
   private pill: HTMLElement
+  private bar: HTMLElement
+  private taskEl: HTMLElement
   private cursor: HTMLElement
-  private cursorTag: HTMLElement
   private cursorAt: { x: number; y: number } | null = null
-  private cursorLabel: ReturnType<typeof setTimeout> | undefined
-  private agent = 'AI'
   private panel: HTMLElement | null = null
   private control: ControlState = 'none'
   private link: LinkView = 'connecting'
   private code = ''
   private help = false
+  private agent = 'AI'
+  private task: AgentTask | null = null
   private dragged = false
   private dialogs: HTMLElement[] = []
 
@@ -272,15 +323,21 @@ export class Ui {
     style.textContent = CSS
     this.frame = document.createElement('div')
     this.frame.innerHTML =
-      '<div class="overlay"></div><div class="glow"></div><div class="pill" role="status"></div>' +
-      `<div class="cursor">${ARROW}<div class="tag"></div></div>`
+      '<div class="overlay"></div><div class="glow"></div>' +
+      '<div class="pill glass" role="status"></div><div class="bar glass" role="status"></div>' +
+      '<div class="task glass" data-action="task" role="status"></div>' +
+      `<div class="cursor">${ARROW}</div>`
     this.pill = this.frame.querySelector('.pill') as HTMLElement
+    this.bar = this.frame.querySelector('.bar') as HTMLElement
+    this.taskEl = this.frame.querySelector('.task') as HTMLElement
     this.cursor = this.frame.querySelector('.cursor') as HTMLElement
-    this.cursorTag = this.frame.querySelector('.tag') as HTMLElement
     this.root.appendChild(style)
     this.root.appendChild(this.frame)
 
     this.root.addEventListener('click', e => this.onClick(e))
+    // iOS only turns a tap on a non-control element into a click when the
+    // element itself listens for it.
+    this.taskEl.addEventListener('click', e => this.onClick(e))
     this.bindDrag()
     window.addEventListener('resize', () => this.place())
     this.render()
@@ -297,11 +354,12 @@ export class Ui {
     this.host.remove()
   }
 
-  /** Whether an event belongs to our pill, a dialog or the eruda tab (they must keep working). */
+  /** Whether an event belongs to our own controls (they must keep working under the lock). */
   isOwnControl(e: Event) {
     const path = e.composedPath ? e.composedPath() : []
-    if (path.indexOf(this.pill) >= 0) return true
-    if (this.panel && path.indexOf(this.panel) >= 0) return true
+    for (const el of [this.pill, this.bar, this.taskEl, this.panel]) {
+      if (el && path.indexOf(el) >= 0) return true
+    }
     for (const d of this.dialogs) if (path.indexOf(d) >= 0) return true
     return false
   }
@@ -314,8 +372,8 @@ export class Ui {
 
   /**
    * Render the 「远程调试」 tab into `container` (eruda's tool element). While
-   * docked, the floating pill only shows when an agent is attached: the user
-   * must always be able to take over or end.
+   * docked, the idle pill is hidden; the bottom bar still shows whenever an
+   * agent is attached, so the user can always take over or end.
    */
   dock(container: HTMLElement) {
     const host = document.createElement('div')
@@ -433,7 +491,14 @@ export class Ui {
     this.control = state
     // The pointer stays on screen for as long as the agent operates.
     if (state === 'agent') this.showCursor()
-    else this.hideCursor()
+    else this.cursor.classList.remove('on')
+    if (state === 'none') this.task = null
+    this.render()
+  }
+
+  setTask(task: AgentTask | null) {
+    this.task = task && typeof task.title === 'string' ? task : null
+    if (this.task && this.task.agent) this.agent = this.task.agent
     this.render()
   }
 
@@ -449,39 +514,29 @@ export class Ui {
     box.className = 'hl'
     box.style.cssText = `left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;`
     this.frame.appendChild(box)
-    setTimeout(() => (box.style.opacity = '0'), 600)
-    setTimeout(() => box.remove(), 900)
+    setTimeout(() => (box.style.opacity = '0'), 500)
+    setTimeout(() => box.remove(), 800)
   }
 
   /**
-   * Glide the agent's pointer to (x, y), then press (taps) or just rest
-   * there. Resolves once it has arrived, so the real input follows the
-   * pointer the user sees.
+   * Glide the agent's pointer to (x, y), then press (taps). Resolves once it
+   * has arrived, so the real input follows the pointer the user sees. Kept
+   * quick: the glide is 90-240 ms depending on the distance.
    */
-  pointer(x: number, y: number, kind: CursorKind, name: string): Promise<void> {
+  pointer(x: number, y: number, kind: CursorKind): Promise<void> {
     const c = this.cursor
-    const vw = window.innerWidth
-    const vh = window.innerHeight
     const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
     let from = this.cursorAt
     if (!from || !c.classList.contains('on')) {
-      // Enter from just below the target (or from where it last rested).
-      from = from || { x: Math.min(vw - 24, x + 36), y: Math.min(vh - 12, y + 64) }
+      from = from || { x: Math.min(window.innerWidth - 24, x + 30), y: Math.min(window.innerHeight - 12, y + 48) }
       this.placeCursor(from.x, from.y)
     }
     const distance = Math.sqrt((x - from.x) * (x - from.x) + (y - from.y) * (y - from.y))
-    const ms = reduced ? 0 : Math.round(Math.min(460, Math.max(160, 120 + distance * 0.7)))
-
-    const short = name.length > 14 ? `${name.slice(0, 14)}…` : name
-    this.cursorTag.textContent = short ? `${VERBS[kind]}「${short}」` : VERBS[kind]
-    if (this.cursorLabel) clearTimeout(this.cursorLabel)
-    this.cursorLabel = setTimeout(() => (this.cursorTag.textContent = this.agent), CURSOR_LABEL_MS)
-    this.flipCursor(x, y)
-    c.style.transition = `transform ${ms}ms cubic-bezier(.22, .8, .24, 1), opacity .2s ease`
+    const ms = reduced || distance < 2 ? 0 : Math.round(Math.min(240, Math.max(90, 70 + distance * 0.35)))
+    c.style.transition = `transform ${ms}ms cubic-bezier(.2, .9, .25, 1), opacity .2s ease`
     c.style.transform = `translate3d(${x}px, ${y}px, 0)`
     c.classList.add('on')
     this.saveCursor(x, y)
-
     return new Promise(resolve => {
       setTimeout(() => {
         if (kind === 'click' || kind === 'focus' || kind === 'select' || kind === 'drop') this.tap(x, y)
@@ -493,15 +548,13 @@ export class Ui {
   private tap(x: number, y: number) {
     const c = this.cursor
     c.classList.add('press')
-    setTimeout(() => c.classList.remove('press'), 140)
-    for (const cls of ['ripple', 'ripple late']) {
-      const r = document.createElement('div')
-      r.className = cls
-      r.style.left = `${x}px`
-      r.style.top = `${y}px`
-      this.frame.appendChild(r)
-      setTimeout(() => r.remove(), 900)
-    }
+    setTimeout(() => c.classList.remove('press'), 90)
+    const r = document.createElement('div')
+    r.className = 'ripple'
+    r.style.left = `${x}px`
+    r.style.top = `${y}px`
+    this.frame.appendChild(r)
+    setTimeout(() => r.remove(), 600)
   }
 
   /** Show the resting pointer: where it last was (also on the previous page), else mid-screen. */
@@ -520,9 +573,8 @@ export class Ui {
     const vh = window.innerHeight
     at = at
       ? { x: Math.min(vw - 12, Math.max(12, at.x)), y: Math.min(vh - 12, Math.max(12, at.y)) }
-      : { x: vw * 0.5, y: vh * 0.55 }
+      : { x: vw * 0.5, y: vh * 0.5 }
     this.placeCursor(at.x, at.y)
-    this.cursorTag.textContent = this.agent
     this.cursor.classList.add('on')
     this.saveCursor(at.x, at.y)
   }
@@ -531,13 +583,7 @@ export class Ui {
     const c = this.cursor
     c.style.transition = 'none'
     c.style.transform = `translate3d(${x}px, ${y}px, 0)`
-    this.flipCursor(x, y)
     void c.offsetWidth
-  }
-
-  private flipCursor(x: number, y: number) {
-    this.cursor.classList.toggle('flip-x', x > window.innerWidth - 170)
-    this.cursor.classList.toggle('flip-y', y > window.innerHeight - 70)
   }
 
   private saveCursor(x: number, y: number) {
@@ -545,22 +591,12 @@ export class Ui {
     write('sessionStorage', CURSOR_KEY, JSON.stringify({ x: Math.round(x), y: Math.round(y) }))
   }
 
-  private hideCursor() {
-    if (this.cursorLabel) clearTimeout(this.cursorLabel)
-    this.cursorLabel = undefined
-    this.cursor.classList.remove('on')
-  }
-
   private render() {
     this.frame.className = `${this.control} ${this.link}`
-    const pill = this.pill
-    pill.className = `pill ${this.control} ${this.link}${this.panel && this.control === 'none' ? ' docked' : ''}`
-    while (pill.firstChild) pill.removeChild(pill.firstChild)
-
-    const add = (tag: string, cls: string, text: string, action?: string, parent: HTMLElement = pill) => {
+    const make = (tag: string, cls: string, text: string, parent: HTMLElement, action?: string) => {
       const el = document.createElement(tag)
-      el.className = cls
-      el.textContent = text
+      if (cls) el.className = cls
+      if (text) el.textContent = text
       if (action) {
         el.setAttribute('data-action', action)
         ;(el as HTMLButtonElement).type = 'button'
@@ -568,66 +604,124 @@ export class Ui {
       parent.appendChild(el)
       return el
     }
+    const clear = (el: HTMLElement) => {
+      while (el.firstChild) el.removeChild(el.firstChild)
+    }
 
-    add('span', 'dot', '')
-    switch (this.control) {
-      case 'observe':
-        add('span', 'label', 'AI 正在查看')
-        break
-      case 'agent':
-        add('span', 'label', 'AI 操作中')
-        add('button', 'btn', '接管', 'takeover')
-        add('button', 'btn secondary', '结束', 'end')
-        break
-      case 'user':
-        add('span', 'label', '你已接管')
-        add('button', 'btn', '交还 AI', 'handback')
-        add('button', 'btn secondary', '结束', 'end')
-        break
-      default:
-        add('span', 'label brand', BRAND)
-        add('span', 'code', this.code || (this.link === 'online' ? '' : '连接中…'))
-        if (this.opts.helpButton) {
-          add('button', this.help ? 'btn help on' : 'btn help', this.help ? '求助中…' : '求助', 'help')
-        }
+    // Idle pill.
+    const pill = this.pill
+    pill.className = `pill glass ${this.control} ${this.link}${this.control !== 'none' || this.panel ? ' hidden' : ''}`
+    clear(pill)
+    make('span', 'dot', '', pill)
+    make('span', 'brand', BRAND, pill)
+    make('span', 'code', this.code || (this.link === 'online' ? '' : '连接中…'), pill)
+    if (this.opts.helpButton) {
+      make('button', this.help ? 'btn help on' : 'btn help', this.help ? '求助中…' : '求助', pill, 'help')
     }
     pill.setAttribute('aria-label', pill.textContent || '')
-    this.renderPanel(add)
+
+    // Bottom bar.
+    const bar = this.bar
+    bar.className = 'bar glass'
+    clear(bar)
+    const status = make('span', 'status', '', bar)
+    make('span', 'dot', '', status)
+    const acts = make('span', 'acts', '', bar)
+    switch (this.control) {
+      case 'observe':
+        make('span', '', 'AI 查看中', status)
+        make('span', 'who', this.agent, status)
+        make('button', 'btn stop', '结束', acts, 'end')
+        break
+      case 'agent':
+        make('span', '', 'AI 操作中', status)
+        make('button', 'btn light', '接管', acts, 'takeover')
+        make('button', 'btn stop', '结束', acts, 'end')
+        break
+      case 'user':
+        make('span', '', '你在操作', status)
+        make('button', 'btn accent', '交还 AI', acts, 'handback')
+        make('button', 'btn stop', '结束', acts, 'end')
+        break
+    }
+    bar.setAttribute('aria-label', bar.textContent || '')
+
+    this.renderTask(make, clear)
+    this.renderPanel(make, clear)
     this.place()
   }
 
-  private renderPanel(add: (tag: string, cls: string, text: string, action?: string, parent?: HTMLElement) => HTMLElement) {
+  private renderTask(
+    make: (tag: string, cls: string, text: string, parent: HTMLElement, action?: string) => HTMLElement,
+    clear: (el: HTMLElement) => void
+  ) {
+    const el = this.taskEl
+    const task = this.task
+    const show = !!task && this.control !== 'none'
+    const min = read('sessionStorage', TASK_KEY) === '1'
+    const wasOn = el.classList.contains('on')
+    el.className = `task glass${show ? ' on' : ''}${min ? ' min' : ''}`
+    if (show && wasOn) el.style.animation = 'none'
+    else el.style.animation = ''
+    clear(el)
+    if (!task || !show) return
+    const total = task.steps.length
+    const current = Math.max(0, Math.min(task.current | 0, total))
+    const top = make('div', 'top', '', el)
+    make('span', 'tag', 'AGENT', top)
+    make('span', 'agent', task.agent || this.agent, top)
+    if (total) make('span', 'count', `${Math.min(current + 1, total)}/${total}`, top)
+    make('div', 'title', task.title, el)
+    if (total) {
+      const track = make('div', 'track', '', el)
+      const fill = make('div', 'fill', '', track)
+      fill.style.width = `${Math.round((current / total) * 100)}%`
+      const list = make('ol', '', '', el)
+      task.steps.forEach((step, i) => {
+        const li = make('li', i < current ? 'done' : i === current ? 'now' : '', '', list)
+        const mark = make('span', 'mark', '', li)
+        if (i < current) mark.innerHTML = CHECK
+        make('span', '', step, li)
+      })
+      if (min && current < total) make('div', 'agent', `→ ${task.steps[current]}`, el)
+    }
+  }
+
+  private renderPanel(
+    make: (tag: string, cls: string, text: string, parent: HTMLElement, action?: string) => HTMLElement,
+    clear: (el: HTMLElement) => void
+  ) {
     const panel = this.panel
     if (!panel) return
     panel.className = `panel ${this.control} ${this.link}`
-    while (panel.firstChild) panel.removeChild(panel.firstChild)
-    const head = add('div', 'head', '', undefined, panel)
-    add('span', 'logo', '', undefined, head)
-    add('span', 'name', BRAND, undefined, head)
-    const status = add('span', 'status', '', undefined, head)
-    add('span', 'dot', '', undefined, status)
-    add('span', '', LINK_TEXT[this.link], undefined, status)
+    clear(panel)
+    const head = make('div', 'head', '', panel)
+    make('span', 'logo', '', head)
+    make('span', 'name', BRAND, head)
+    const status = make('span', 'status', '', head)
+    make('span', 'dot', '', status)
+    make('span', '', LINK_TEXT[this.link], status)
 
-    const card = add('div', 'card', '', undefined, panel)
-    add('div', 'k', '设备码', undefined, card)
-    const code = add('div', 'code', '', undefined, card)
-    add('b', '', this.code || '—', undefined, code)
-    if (this.code) add('button', 'ghost small', '复制', 'copy', code)
-    add('div', 'state', STATE_TEXT[this.control], undefined, card)
-    add('div', 'hint', '把设备码发给开发同学：AI 接入前会先征得你的同意，接入后你随时可以接管或结束。', undefined, card)
+    const card = make('div', 'card', '', panel)
+    make('div', 'k', '设备码', card)
+    const code = make('div', 'code', '', card)
+    make('b', '', this.code || '—', code)
+    if (this.code) make('button', 'ghost small', '复制', code, 'copy')
+    make('div', 'state', this.task && this.control !== 'none' ? `${STATE_TEXT[this.control]} · ${this.task.title}` : STATE_TEXT[this.control], card)
+    make('div', 'hint', '把设备码发给开发同学：AI 接入前会先征得你的同意，接入后你随时可以接管或结束。', card)
 
-    const acts = add('div', 'acts', '', undefined, panel)
+    const acts = make('div', 'acts', '', panel)
     if (this.control === 'agent') {
-      add('button', 'primary', '接管', 'takeover', acts)
-      add('button', 'ghost', '结束', 'end', acts)
+      make('button', 'primary', '接管', acts, 'takeover')
+      make('button', 'ghost', '结束', acts, 'end')
     } else if (this.control === 'user') {
-      add('button', 'primary', '交还 AI', 'handback', acts)
-      add('button', 'ghost', '结束', 'end', acts)
+      make('button', 'primary', '交还 AI', acts, 'handback')
+      make('button', 'ghost', '结束', acts, 'end')
     } else if (this.control === 'observe') {
-      add('button', 'ghost', '结束', 'end', acts)
+      make('button', 'ghost', '结束', acts, 'end')
     }
     if (this.opts.helpButton && this.control === 'none') {
-      add('button', this.help ? 'ghost' : 'warn', this.help ? '取消求助' : '求助', 'help', acts)
+      make('button', this.help ? 'ghost' : 'warn', this.help ? '取消求助' : '求助', acts, 'help')
     }
   }
 
@@ -642,6 +736,10 @@ export class Ui {
     const action = button.getAttribute('data-action')
     if (action === 'help') {
       this.opts.onHelp(!this.help)
+    } else if (action === 'task') {
+      const min = read('sessionStorage', TASK_KEY) === '1'
+      write('sessionStorage', TASK_KEY, min ? null : '1')
+      this.render()
     } else if (action === 'copy') {
       copyText(this.code)
       button.textContent = '已复制'
@@ -663,7 +761,7 @@ export class Ui {
     return { side: 'right', top: 0.62 }
   }
 
-  /** Put the pill at its saved edge and height, kept inside the viewport. */
+  /** Put the idle pill at its saved edge and height, kept inside the viewport. */
   private place() {
     if (!this.host.isConnected) return
     const { side, top } = this.savedPosition()

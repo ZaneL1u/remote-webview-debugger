@@ -100,6 +100,7 @@ type fakePage struct {
 	ws       *websocket.Conn
 	welcome  map[string]any
 	controls chan map[string]any
+	tasks    chan map[string]any
 	requests chan map[string]any
 	closed   chan websocket.StatusCode
 	decide   func(req map[string]any) any // attach_request -> level (string) or nil
@@ -139,7 +140,7 @@ func (f *fixture) page(o pageOpts) *fakePage {
 		"userId": "u1", "page": map[string]string{"url": o.url, "title": o.title, "visibility": "visible"},
 		"device": map[string]any{"platform": "ios", "ua": "test"}, "deviceToken": token, "resume": o.resume, "invite": o.invite})
 	ws.Write(ctx, websocket.MessageText, hello)
-	p := &fakePage{ws: ws, controls: make(chan map[string]any, 16), requests: make(chan map[string]any, 4),
+	p := &fakePage{ws: ws, controls: make(chan map[string]any, 16), tasks: make(chan map[string]any, 8), requests: make(chan map[string]any, 4),
 		closed: make(chan websocket.StatusCode, 1), decide: o.decide}
 	ready := make(chan struct{})
 	go func() {
@@ -162,6 +163,8 @@ func (f *fixture) page(o pageOpts) *fakePage {
 				close(ready)
 			case m["t"] == "control":
 				p.controls <- m
+			case m["t"] == "task":
+				p.tasks <- m
 			case m["t"] == "attach_request":
 				select {
 				case p.requests <- m:
@@ -715,5 +718,40 @@ func TestDeviceListAndStatus(t *testing.T) {
 	code, st := c.do("GET", "/status", nil)
 	if code != 200 || st["onlineDevices"].(float64) != 2 || st["totalDevices"].(float64) != 2 || st["db"] == nil {
 		t.Fatalf("status: %v", st)
+	}
+}
+
+func TestSetTask(t *testing.T) {
+	f := setup(t, `{"approval":"none"}`)
+	p := f.page(pageOpts{pageID: "page1"})
+	s := f.mcp()
+	callText(t, s, "connect_device", map[string]any{"device": p.welcome["deviceCode"]})
+	out, isErr := callText(t, s, "set_task", map[string]any{"title": "周数据与反馈排查",
+		"steps": []string{"找到周切换的功能", "切换到上一周", "读取完整周进度信息", "查找吐槽与建议"}, "current": 1})
+	if isErr || !strings.Contains(out, "第 2/4 步「切换到上一周」") {
+		t.Fatalf("set_task: %s", out)
+	}
+	select {
+	case m := <-p.tasks:
+		task := m["task"].(map[string]any)
+		if task["title"] != "周数据与反馈排查" || task["current"].(float64) != 1 || len(task["steps"].([]any)) != 4 || task["agent"] != "bot" {
+			t.Fatalf("task message: %v", m)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no task message")
+	}
+	// A page that connects later gets it in welcome.
+	p2 := f.page(pageOpts{pageID: "page2"})
+	if p2.welcome["task"] == nil {
+		t.Fatalf("welcome without task: %v", p2.welcome)
+	}
+	callText(t, s, "disconnect_device", nil)
+	select {
+	case m := <-p.tasks:
+		if m["task"] != nil {
+			t.Fatalf("task not cleared: %v", m)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("task not cleared on disconnect")
 	}
 }

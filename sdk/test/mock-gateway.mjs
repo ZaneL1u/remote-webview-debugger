@@ -149,6 +149,12 @@ export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}
     }
   }
 
+  function setTask(deviceId, task) {
+    for (const p of pages.values()) {
+      if (p.deviceId === deviceId && p.connected) sendTo(p, { t: 'task', task })
+    }
+  }
+
   /** level: undefined keeps the current one; null = not sent (phase 1 gateway). */
   function setControl(deviceId, state, agent = '测试 Agent', level) {
     const ids = deviceId ? [deviceId] : [...devices.keys()]
@@ -467,6 +473,7 @@ export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}
     findPage,
     rpc,
     setControl,
+    setTask,
     waitFor,
     requestAttach,
     cancelAttach,

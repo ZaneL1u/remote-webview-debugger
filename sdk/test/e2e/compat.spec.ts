@@ -38,9 +38,9 @@ test('coexists with eruda 3.4.3 and PageSpy 2.4.0 loaded first', async ({ page, 
   const tab = page.locator('#eruda .panel')
   await expect(tab).toContainText('Remote Debugger')
   await expect(tab).toContainText(s.deviceCode!)
-  // An attached agent brings the pill back (the user must be able to end it).
+  // An attached agent brings up the bottom bar (the user must be able to end it).
   gw.setControl(s.deviceId!, 'observe')
-  await expect(page.locator('#__rwd .pill')).toContainText('AI 正在查看')
+  await expect(page.locator('#__rwd .bar')).toContainText('AI 查看中')
   await expect(tab).toContainText('AI 正在查看这个页面')
   gw.setControl(s.deviceId!, 'none')
   await expect(page.locator('#__rwd .pill')).toBeHidden()

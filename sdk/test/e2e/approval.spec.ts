@@ -28,7 +28,7 @@ test('attach dialog: agent, key hint, levels; untrusted clicks do nothing', asyn
   await expect(dlg).toHaveCount(0)
   await expect.poll(async () => (await status(page)).level).toBe('interact')
   expect((await status(page)).control).toBe('observe')
-  await expect(page.locator('#__rwd .pill')).toContainText('AI 正在查看')
+  await expect(page.locator('#__rwd .bar')).toContainText('AI 查看中')
 })
 
 test('attach dialog: refuse, cancelled by the gateway, local expiry', async ({ page, gw }) => {

@@ -85,6 +85,7 @@ type Device struct {
 	Control      string
 	Level        store.Level // granted to the attached agent
 	Pending      *Pending    // attach request waiting for the user
+	Task         *Task       // what the attached agent says it is doing
 	agent        *Agent
 	idle         time.Duration
 	lastInteract time.Time
@@ -346,6 +347,17 @@ type PageView struct {
 	Connected   bool   `json:"-"`
 }
 
+// Task is the attached agent's announced job and plan, shown at the top of
+// the page (docs/protocol.md §11).
+type Task struct {
+	Title   string   `json:"title"`
+	Steps   []string `json:"steps"`
+	Current int      `json:"current"` // index of the active step; len(Steps) when all are done
+	Agent   string   `json:"agent"`
+}
+
+func taskMsg(t *Task) map[string]any { return map[string]any{"t": "task", "task": t} }
+
 type DeviceView struct {
 	ID          string         `json:"id"`
 	Code        string         `json:"code"`
@@ -360,6 +372,7 @@ type DeviceView struct {
 	Agent       any            `json:"agent"`
 	Level       any            `json:"level"`
 	PendingReq  *Pending       `json:"pending"`
+	Task        *Task          `json:"task,omitempty"`
 	Invited     bool           `json:"invited"`
 	Pages       int            `json:"pages"`
 	SDK         string         `json:"sdk"`
@@ -397,6 +410,7 @@ func viewOf(info store.Device, d *Device) DeviceView {
 			v.Level = d.Level
 		}
 		v.PendingReq = d.Pending
+		v.Task = d.Task
 		v.Invited = d.Invited
 	}
 	return v
@@ -575,6 +589,10 @@ func (h *Hub) detach(a *Agent, reason string) {
 	if d.agent == a {
 		d.agent = nil
 		d.Level = ""
+		if d.Task != nil {
+			d.Task = nil
+			d.broadcast(taskMsg(nil))
+		}
 		h.setControl(d, ControlNone, reason)
 		h.record(d.Info.ProjectID, "apikey", a.KeyID, a.Name, "attach.end", d.Info.Code, "ok", map[string]any{"reason": reason})
 	}

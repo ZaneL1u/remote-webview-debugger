@@ -269,6 +269,12 @@ type FindIn struct {
 	Page  string `json:"page,omitempty" jsonschema:"页面标签如 p2，默认当前页面"`
 }
 
+type TaskIn struct {
+	Title   string   `json:"title" jsonschema:"任务名，简短，例如「周数据与反馈排查」"`
+	Steps   []string `json:"steps,omitempty" jsonschema:"规划的步骤，每步一句话，最多 8 步，例如「找到周切换的功能」"`
+	Current int      `json:"current,omitempty" jsonschema:"当前正在做的步骤序号，从 0 开始；等于步骤数表示全部完成"`
+}
+
 type StorageIn struct {
 	Area string `json:"area" jsonschema:"local、session 或 cookie（只能读到非 HttpOnly 的）"`
 	Page string `json:"page,omitempty" jsonschema:"页面标签；不填则用当前页面"`
@@ -419,7 +425,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 			return nil
 		})
 
-	addTool(s, srv, "connect_device", "接入一台在线设备。项目开启审批时，会等待用户在设备上确认（最长约 30 秒）。接入后可以看到它的所有页面，并默认选中前台页面。", false,
+	addTool(s, srv, "connect_device", "接入一台在线设备。项目开启审批时，会等待用户在设备上确认（最长约 30 秒）。接入后可以看到它的所有页面，并默认选中前台页面。接入后先用 set_task 告诉用户你要做什么。", false,
 		func(ctx context.Context, a *hub.Agent, in DeviceIn, o *out) error {
 			follow := in.Follow == nil || *in.Follow
 			level := store.Level(in.Level)
@@ -446,6 +452,33 @@ func (s *Server) addTools(srv *mcp.Server) {
 				o.add("已断开。")
 			} else {
 				o.add("当前没有接入设备。")
+			}
+			return nil
+		})
+
+	addTool(s, srv, "set_task", "在用户设备顶部显示你正在做的任务：一个简短的任务名和规划好的步骤，让用户随时知道 AI 在干什么、做到哪一步。接入设备后先调用一次；每完成一步再调用一次，把 current 改成下一步的序号（从 0 开始；等于步骤数表示全部完成）。步骤变化时传新的 steps。", false,
+		func(ctx context.Context, a *hub.Agent, in TaskIn, o *out) error {
+			title := clipRunes(strings.TrimSpace(in.Title), 24)
+			if title == "" {
+				return fmt.Errorf("title 不能为空，例如「周数据与反馈排查」")
+			}
+			steps := []string{}
+			for _, st := range in.Steps {
+				if st = clipRunes(strings.TrimSpace(st), 28); st != "" && len(steps) < 8 {
+					steps = append(steps, st)
+				}
+			}
+			current := max(0, min(in.Current, len(steps)))
+			if err := s.hub.SetTask(a, &hub.Task{Title: title, Steps: steps, Current: current}); err != nil {
+				return err
+			}
+			switch {
+			case len(steps) == 0:
+				o.add("已在设备顶部显示任务「%s」。", title)
+			case current >= len(steps):
+				o.add("已在设备顶部显示任务「%s」：全部 %d 步已完成。", title, len(steps))
+			default:
+				o.add("已在设备顶部显示任务「%s」：第 %d/%d 步「%s」。完成后再调用 set_task 把 current 改成 %d。", title, current+1, len(steps), steps[current], current+1)
 			}
 			return nil
 		})
@@ -981,4 +1014,12 @@ func (s *Server) eachPage(ctx context.Context, a *hub.Agent, scope, method strin
 		return firstErr
 	}
 	return nil
+}
+
+func clipRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }

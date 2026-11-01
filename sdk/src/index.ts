@@ -2,7 +2,6 @@
 import './native'
 import {
   callMethod,
-  describeForAgent,
   INTERACTIVE_METHODS,
   levelAllows,
   requiredLevel,
@@ -289,7 +288,7 @@ async function onRpc(s: Session, msg: { id: number; method: string; params?: any
     if (msg.method === 'rwd.click') noteTap(s.identity.pageId)
     const res = await callMethod(msg.method, msg.params, {
       highlight: el => s.ui.highlight(el),
-      pointer: (p, kind, el) => s.ui.pointer(p.x, p.y, kind, describeForAgent(el).name),
+      pointer: (p, kind) => s.ui.pointer(p.x, p.y, kind),
       confirm: action => s.approvals.confirm(action),
     })
     reply = { id: msg.id, result: res === undefined ? {} : res }
@@ -329,8 +328,12 @@ function onMessage(s: Session, msg: any) {
       s.ui.setLink('online', s.deviceCode || undefined)
       setLevel(s, msg.level != null ? msg.level : msg.control && msg.control.level)
       applyControl(s, (msg.control && msg.control.state) || 'none', agentName(msg.control))
+      s.ui.setTask(msg.task || null)
       storeHelp(s, !!msg.help)
       resolveWaiters()
+      break
+    case 'task':
+      s.ui.setTask(msg.task || null)
       break
     case 'control':
       setLevel(s, msg.level)
