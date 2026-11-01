@@ -1,0 +1,28 @@
+# Gateway + a small Caddy in front that also serves the demo sites. Only
+# `web` is published; it is meant to sit behind a TLS-terminating proxy.
+#
+# .env (chmod 600):
+#   RWD_ADMIN_PASSWORD=<console admin password>
+#   RWD_PUBLIC_URL=https://<host>/v1
+#   BIND=<address to publish on>   (default 127.0.0.1)
+#   PORT=<published port>          (default 18788)
+services:
+  gateway:
+    build: .
+    image: rwd-gateway:local
+    restart: unless-stopped
+    environment:
+      RWD_ADMIN_PASSWORD: ${RWD_ADMIN_PASSWORD:?set RWD_ADMIN_PASSWORD in .env}
+      RWD_PUBLIC_URL: ${RWD_PUBLIC_URL:-}
+    volumes:
+      - ./data:/data
+
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [gateway]
+    ports:
+      - "${BIND:-127.0.0.1}:${PORT:-18788}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./demo:/srv/demo:ro

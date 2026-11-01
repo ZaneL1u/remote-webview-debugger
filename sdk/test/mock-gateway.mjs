@@ -1,0 +1,398 @@
+// A tiny stand-in for the Go gateway: the page side of docs/protocol.md
+// (welcome, heartbeats, control state machine, RPCs, presence) plus static
+// files. Used by the e2e tests in-process; run it directly for manual testing:
+//
+//   npm run build && npm run gateway        # http://localhost:8787/demo/platform/
+//   curl localhost:8787/__test/pages
+//   curl -XPOST localhost:8787/__test/rpc -d '{"label":"p1","method":"rwd.snapshot"}'
+//   curl -XPOST localhost:8787/__test/control -d '{"state":"agent"}'
+
+import http from 'node:http'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { WebSocketServer } from 'ws'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const SDK_DIST = path.resolve(here, '../dist')
+const DEMO_DIR = path.resolve(here, '../../examples/platform-demo')
+const FIXTURES = path.resolve(here, 'fixtures')
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+}
+
+const CODE_CHARS = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
+const INTERACTIVE = new Set([
+  'rwd.click', 'rwd.fill', 'rwd.type', 'rwd.press', 'rwd.select', 'rwd.hover',
+  'rwd.scroll', 'rwd.drag', 'rwd.navigate', 'rwd.back', 'rwd.reload',
+])
+
+function newCode() {
+  let s = ''
+  for (let i = 0; i < 8; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]
+  return s.slice(0, 4) + '-' + s.slice(4)
+}
+
+function sendFile(res, file, extraHeaders = {}) {
+  fs.readFile(file, (err, data) => {
+    if (err) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('not found')
+      return
+    }
+    res.writeHead(200, {
+      'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': 'no-store',
+      ...extraHeaders,
+    })
+    res.end(data)
+  })
+}
+
+function serveDir(res, dir, rel) {
+  const file = path.resolve(dir, '.' + path.posix.normalize('/' + decodeURIComponent(rel)))
+  if (!file.startsWith(dir)) {
+    res.writeHead(403)
+    res.end()
+    return
+  }
+  let target = file
+  try {
+    if (fs.statSync(target).isDirectory()) target = path.join(target, 'index.html')
+  } catch {
+    // sendFile answers 404.
+  }
+  sendFile(res, target)
+}
+
+function readBody(req) {
+  return new Promise(resolve => {
+    let body = ''
+    req.on('data', c => (body += c))
+    req.on('end', () => resolve(body))
+  })
+}
+
+export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}) {
+  const devices = new Map() // deviceId -> { id, code, control, agent, help, labels, nextLabel, connectNext }
+  const pages = new Map() // pageId -> page record
+  const received = [] // every message from pages: { pageId, label, msg, at }
+  const presence = [] // presence request bodies
+  const waiters = new Set()
+  let rpcSeq = 0
+
+  function device(id) {
+    let d = devices.get(id)
+    if (!d) {
+      d = { id, code: newCode(), control: 'none', agent: null, help: false, labels: new Map(), nextLabel: 1, connectNext: false }
+      devices.set(id, d)
+    }
+    return d
+  }
+
+  function notify() {
+    for (const w of [...waiters]) {
+      const value = w.pred()
+      if (value) {
+        waiters.delete(w)
+        clearTimeout(w.timer)
+        w.resolve(value)
+      }
+    }
+  }
+
+  /** Resolve when pred() returns something truthy (re-checked on every message). */
+  function waitFor(pred, timeoutMs = 10_000, what = 'condition') {
+    const value = pred()
+    if (value) return Promise.resolve(value)
+    return new Promise((resolve, reject) => {
+      const w = { pred, resolve }
+      w.timer = setTimeout(() => {
+        waiters.delete(w)
+        reject(new Error(`mock gateway: timed out waiting for ${what}`))
+      }, timeoutMs)
+      waiters.add(w)
+    })
+  }
+
+  function sendTo(page, msg) {
+    if (page.ws && page.ws.readyState === 1) page.ws.send(JSON.stringify(msg))
+  }
+
+  function broadcastControl(d) {
+    for (const p of pages.values()) {
+      if (p.deviceId === d.id && p.connected) {
+        sendTo(p, { t: 'control', state: d.control, agent: d.agent ? { name: d.agent } : null })
+      }
+    }
+  }
+
+  function setControl(deviceId, state, agent = '测试 Agent') {
+    const ids = deviceId ? [deviceId] : [...devices.keys()]
+    for (const id of ids) {
+      const d = device(id)
+      d.control = state
+      d.agent = state === 'none' ? null : agent
+      broadcastControl(d)
+    }
+  }
+
+  function findPage(sel) {
+    if (typeof sel === 'string') sel = { pageId: sel }
+    for (const p of pages.values()) {
+      if (sel.pageId && p.pageId !== sel.pageId) continue
+      if (sel.label && p.label !== sel.label) continue
+      if (sel.urlContains && !p.url.includes(sel.urlContains)) continue
+      if (!sel.pageId && !sel.label && !sel.urlContains && !p.connected) continue
+      return p
+    }
+    return null
+  }
+
+  function rpc(sel, method, params = {}, timeoutMs = 15_000) {
+    const page = findPage(sel)
+    if (!page || !page.connected) return Promise.reject(new Error(`mock gateway: page ${JSON.stringify(sel)} not connected`))
+    const d = device(page.deviceId)
+    if (INTERACTIVE.has(method)) {
+      if (d.control === 'user') return Promise.resolve({ error: { code: 'takeover', message: '用户已接管' } })
+      if (d.control === 'observe') setControl(d.id, 'agent', d.agent || '测试 Agent')
+    }
+    const id = ++rpcSeq
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        page.pending.delete(id)
+        resolve({ error: { code: 'timeout', message: 'rpc timeout' } })
+      }, timeoutMs)
+      page.pending.set(id, reply => {
+        clearTimeout(timer)
+        resolve(reply)
+      })
+      sendTo(page, { id, method, params })
+    })
+  }
+
+  function onPageMessage(ws, state, msg) {
+    if (msg.t === 'hello') {
+      clearTimeout(state.helloTimer)
+      const d = device(msg.deviceId)
+      if (!d.labels.has(msg.pageId)) d.labels.set(msg.pageId, 'p' + d.nextLabel++)
+      const old = pages.get(msg.pageId)
+      if (old && old.ws && old.ws !== ws) old.ws.close(4000, 'replaced')
+      const page = {
+        pageId: msg.pageId,
+        deviceId: msg.deviceId,
+        label: d.labels.get(msg.pageId),
+        openerId: msg.openerId,
+        userId: msg.userId,
+        url: msg.page.url,
+        title: msg.page.title,
+        visibility: msg.page.visibility,
+        hello: msg,
+        ws,
+        connected: true,
+        pending: new Map(),
+        connects: (old ? old.connects : 0) + 1,
+      }
+      pages.set(msg.pageId, page)
+      state.page = page
+      if (msg.help) d.help = true
+      sendTo(page, {
+        t: 'welcome',
+        deviceCode: d.code,
+        label: page.label,
+        control: { state: d.control, agent: d.agent ? { name: d.agent } : null },
+        help: d.help,
+      })
+      return
+    }
+    const page = state.page
+    if (!page) return
+    if (typeof msg.id === 'number' && !msg.t) {
+      const cb = page.pending.get(msg.id)
+      if (cb) {
+        page.pending.delete(msg.id)
+        cb(msg)
+      }
+      return
+    }
+    const d = device(page.deviceId)
+    switch (msg.t) {
+      case 'page':
+        Object.assign(page, { url: msg.url, title: msg.title, visibility: msg.visibility })
+        break
+      case 'help':
+        d.help = !!msg.on
+        break
+      case 'control':
+        if (msg.action === 'takeover') d.control = 'user'
+        else if (msg.action === 'handback') d.control = 'agent'
+        else if (msg.action === 'end') {
+          d.control = 'none'
+          d.agent = null
+        }
+        broadcastControl(d)
+        break
+    }
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost')
+    const p = url.pathname
+    if (p === '/v1/sdk.js' || p === '/v1/sdk.js.map') return sendFile(res, path.join(SDK_DIST, path.basename(p)))
+    if (p === '/v1/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ ok: true, version: 'mock' }))
+    }
+    if (p === '/v1/presence' && req.method === 'POST') {
+      let body = {}
+      try {
+        body = JSON.parse(await readBody(req))
+      } catch {
+        res.writeHead(400)
+        return res.end()
+      }
+      presence.push(body)
+      const d = device(body.deviceId)
+      const connect = d.connectNext
+      d.connectNext = false
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' })
+      res.end(JSON.stringify({ deviceCode: d.code, connect }))
+      notify()
+      return
+    }
+    if (p.startsWith('/demo/platform/')) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        return res.end('not found')
+      }
+      return serveDir(res, DEMO_DIR, p.slice('/demo/platform/'.length))
+    }
+    if (p === '/demo/platform') {
+      res.writeHead(302, { Location: '/demo/platform/' + url.search })
+      return res.end()
+    }
+    if (p.startsWith('/test/')) return serveDir(res, FIXTURES, p.slice('/test/'.length))
+
+    // Manual testing helpers.
+    if (p === '/__test/pages') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+      return res.end(JSON.stringify(listPages(), null, 2))
+    }
+    if (p === '/__test/rpc' && req.method === 'POST') {
+      const { method, params, ...sel } = JSON.parse((await readBody(req)) || '{}')
+      const reply = await rpc(Object.keys(sel).length ? sel : {}, method, params || {})
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+      return res.end(JSON.stringify(reply, null, 2))
+    }
+    if (p === '/__test/control' && req.method === 'POST') {
+      const { deviceId, state, agent } = JSON.parse((await readBody(req)) || '{}')
+      setControl(deviceId, state, agent)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end('{"ok":true}')
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('not found')
+  })
+
+  const wss = new WebSocketServer({ noServer: true })
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url, 'http://localhost')
+    if (url.pathname !== '/v1/page') return socket.destroy()
+    const key = url.searchParams.get('key') || ''
+    if (!key.startsWith('rwd_pk_')) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+      return socket.destroy()
+    }
+    wss.handleUpgrade(req, socket, head, ws => {
+      const state = { page: null, helloTimer: setTimeout(() => ws.close(4001, 'no hello'), 5000) }
+      const hb = setInterval(() => ws.readyState === 1 && ws.send('{"t":"hb"}'), hbMs)
+      ws.on('message', data => {
+        let msg
+        try {
+          msg = JSON.parse(String(data))
+        } catch {
+          return
+        }
+        received.push({ pageId: state.page ? state.page.pageId : msg.pageId, label: state.page ? state.page.label : null, msg, at: Date.now() })
+        if (log) console.log('[page]', state.page ? state.page.label : '-', JSON.stringify(msg).slice(0, 200))
+        onPageMessage(ws, state, msg)
+        notify()
+      })
+      ws.on('close', () => {
+        clearInterval(hb)
+        clearTimeout(state.helloTimer)
+        if (state.page && state.page.ws === ws) {
+          state.page.connected = false
+          for (const cb of state.page.pending.values()) cb({ error: { code: 'internal', message: 'page disconnected' } })
+          state.page.pending.clear()
+        }
+        notify()
+      })
+    })
+  })
+
+  function listPages() {
+    return [...pages.values()].map(p => ({
+      pageId: p.pageId,
+      deviceId: p.deviceId,
+      deviceCode: device(p.deviceId).code,
+      label: p.label,
+      openerId: p.openerId,
+      userId: p.userId,
+      url: p.url,
+      title: p.title,
+      visibility: p.visibility,
+      connected: p.connected,
+      connects: p.connects,
+    }))
+  }
+
+  await new Promise(resolve => server.listen(port, '127.0.0.1', resolve))
+  const actualPort = server.address().port
+
+  return {
+    port: actualPort,
+    url: `http://127.0.0.1:${actualPort}`,
+    devices,
+    pages,
+    received,
+    presence,
+    listPages,
+    findPage,
+    rpc,
+    setControl,
+    waitFor,
+    /** Messages of a given type (optionally from one page). */
+    messages(t, pageId) {
+      return received.filter(r => r.msg.t === t && (!pageId || r.pageId === pageId)).map(r => r.msg)
+    },
+    /** Clear (or set) the help flag, as the gateway does when an agent joins. */
+    sendHelp(deviceId, on) {
+      const d = device(deviceId)
+      d.help = !!on
+      for (const p of pages.values()) if (p.deviceId === deviceId && p.connected) sendTo(p, { t: 'help', on: d.help })
+    },
+    /** Next time `connect` should be true for this device (presence). */
+    connectNext(deviceId) {
+      device(deviceId).connectNext = true
+    },
+    async close() {
+      for (const p of pages.values()) if (p.ws) p.ws.terminate()
+      wss.close()
+      await new Promise(resolve => server.close(resolve))
+    },
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const gw = await startGateway({ port: Number(process.env.PORT) || 8787, log: true })
+  console.log(`mock gateway on ${gw.url}  demo: ${gw.url}/demo/platform/?key=rwd_pk_demo`)
+}

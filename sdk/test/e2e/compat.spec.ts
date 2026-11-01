@@ -1,0 +1,37 @@
+import { test, expect, rpc, snapshot, refOf, waitOnline } from './fixtures'
+
+test('coexists with eruda 3.4.3 and PageSpy 2.4.0 loaded first', async ({ page, gw, errors }) => {
+  await page.goto('/test/compat.html')
+  await expect.poll(() => page.evaluate(() => !!(window as any).eruda && !!(window as any).$pageSpy)).toBe(true)
+  const s = await waitOnline(page, gw)
+  const pageId = s.pageId!
+  await expect(page.locator('#eruda')).toHaveCount(1)
+  await expect(page.locator('#__pageSpy')).toHaveCount(1)
+
+  // The snapshot shows the page only.
+  const snap = await snapshot(gw, pageId)
+  expect(snap).toContain('heading "共存测试"')
+  expect(snap).not.toMatch(/eruda|PageSpy|pageSpy|远程调试/i)
+
+  // The agent's clicks go through the tools' floating buttons.
+  for (const [name, text] of [['按钮 A', '点了 A'], ['按钮 B', '点了 B']]) {
+    await rpc(gw, pageId, 'rwd.click', { ref: refOf(snap, 'button', name) })
+    await expect(page.locator('#out')).toHaveText(text)
+  }
+
+  // Console and fetch are hooked by all three tools; each sees it once.
+  await page.evaluate(async () => {
+    console.log('hello from page')
+    await fetch('/v1/healthz')
+  })
+  const logs = await rpc(gw, pageId, 'rwd.console', {})
+  expect(logs.messages.filter((m: any) => m.text === 'hello from page')).toHaveLength(1)
+  const net = await rpc(gw, pageId, 'rwd.network', {})
+  expect(net.requests.filter((r: any) => r.url.endsWith('/v1/healthz'))).toHaveLength(1)
+  // Our own WebSocket and presence traffic never shows up.
+  expect(net.requests.some((r: any) => r.url.includes('/v1/page'))).toBe(false)
+
+  const shot = await rpc(gw, pageId, 'rwd.screenshot', {})
+  expect(shot.source).toBe('dom')
+  expect(errors).toEqual([])
+})

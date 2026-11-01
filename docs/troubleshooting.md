@@ -2,10 +2,10 @@
 
 ## General tips
 
-- Run `npx webview-devtools-mcp@latest --help` to test if the MCP server runs on your machine.
+- Run `npx remote-webview-debugger@latest --help` to test if the MCP server runs on your machine.
 - Make sure that your MCP client uses the same npm and Node.js version as your terminal.
 - When configuring your MCP client, try using the `-y` or `--yes` argument to `npx` to auto-accept the installation prompt.
-- Find the specific error in the output of the `webview-devtools-mcp` server. If your client is an IDE, logs are usually in its Output pane.
+- Find the specific error in the output of the `remote-webview-debugger` server. If your client is an IDE, logs are usually in its Output pane.
 - Confirm that your WebView/page loads `target.js` from the same `--host` and `--port` used by the MCP server.
 - Search the [GitHub repository issues and discussions](https://github.com/ilharp/webview-devtools-mcp) for help or existing similar problems.
 
@@ -14,7 +14,7 @@
 Start the MCP server with debugging enabled and a log file:
 
 ```sh
-DEBUG=* npx webview-devtools-mcp@latest --log-file=/path/to/webview-devtools-mcp.log
+DEBUG=* npx remote-webview-debugger@latest --log-file=/path/to/remote-webview-debugger.log
 ```
 
 Using `.mcp.json` to debug while using a client:
@@ -22,14 +22,14 @@ Using `.mcp.json` to debug while using a client:
 ```json
 {
   "mcpServers": {
-    "webview-devtools": {
+    "remote-webview": {
       "type": "stdio",
       "command": "npx",
       "args": [
         "-y",
-        "webview-devtools-mcp@latest",
+        "remote-webview-debugger@latest",
         "--log-file",
-        "/path/to/webview-devtools-mcp.log"
+        "/path/to/remote-webview-debugger.log"
       ],
       "env": {
         "DEBUG": "*"
@@ -43,7 +43,7 @@ Using `.mcp.json` to debug while using a client:
 
 ### `Error [ERR_MODULE_NOT_FOUND]: Cannot find module ...`
 
-This usually indicates either a non-supported Node.js version is in use or that the `npm`/`npx` cache is corrupted. Try clearing the cache and running `webview-devtools-mcp` again:
+This usually indicates either a non-supported Node.js version is in use or that the `npm`/`npx` cache is corrupted. Try clearing the cache and running `remote-webview-debugger` again:
 
 ```sh
 rm -rf ~/.npm/_npx # NOTE: this might remove other installed npx executables.
@@ -52,7 +52,7 @@ npm cache clean --force
 
 ### No pages appear in `list_pages`
 
-`webview-devtools-mcp` does not create a page by itself. A page appears only after your WebView or web page loads the server's `target.js` and connects back.
+`remote-webview-debugger` does not create a page by itself. A page appears only after your WebView or web page loads the server's `target.js` and connects back.
 
 Check the following:
 
@@ -90,9 +90,9 @@ If you changed the port in your MCP config, keep the script URL in sync:
 ```json
 {
   "mcpServers": {
-    "webview-devtools": {
+    "remote-webview": {
       "command": "npx",
-      "args": ["-y", "webview-devtools-mcp@latest", "--port=9334"]
+      "args": ["-y", "remote-webview-debugger@latest", "--port=9334"]
     }
   }
 }
@@ -113,11 +113,11 @@ Use a host address that the WebView device can reach:
    ```json
    {
      "mcpServers": {
-       "webview-devtools": {
+       "remote-webview": {
          "command": "npx",
          "args": [
            "-y",
-           "webview-devtools-mcp@latest",
+           "remote-webview-debugger@latest",
            "--host=0.0.0.0",
            "--port=9333"
          ]
@@ -183,11 +183,11 @@ Possible workarounds include:
   ```json
   {
     "mcpServers": {
-      "webview-devtools": {
+      "remote-webview": {
         "command": "npx",
         "args": [
           "-y",
-          "webview-devtools-mcp@latest",
+          "remote-webview-debugger@latest",
           "--host=0.0.0.0",
           "--port=9333"
         ]
@@ -196,16 +196,16 @@ Possible workarounds include:
   }
   ```
 
-### Windows 10: Error during discovery for MCP server `webview-devtools`: MCP error -32000: Connection closed
+### Windows 10: Error during discovery for MCP server `remote-webview`: MCP error -32000: Connection closed
 
 - **Solution 1:** Call using `cmd`. For more info, see [modelcontextprotocol/servers#1082](https://github.com/modelcontextprotocol/servers/issues/1082#issuecomment-2791786310).
 
   ```json
   {
     "mcpServers": {
-      "webview-devtools": {
+      "remote-webview": {
         "command": "cmd",
-        "args": ["/c", "npx", "-y", "webview-devtools-mcp@latest"]
+        "args": ["/c", "npx", "-y", "remote-webview-debugger@latest"]
       }
     }
   }
@@ -220,9 +220,9 @@ Possible workarounds include:
   ```json
   {
     "mcpServers": {
-      "webview-devtools": {
+      "remote-webview": {
         "command": "C:\\nvm4w\\nodejs\\npx.ps1",
-        "args": ["-y", "webview-devtools-mcp@latest"]
+        "args": ["-y", "remote-webview-debugger@latest"]
       }
     }
   }
@@ -230,10 +230,10 @@ Possible workarounds include:
 
 ### Claude Code plugin installation fails with `Failed to clone repository`
 
-When installing `webview-devtools-mcp` as a Claude Code plugin via `/plugin marketplace add`, the installation may fail with a timeout error if your environment cannot reach `github.com` on port 443 (HTTPS):
+When installing `remote-webview-debugger` as a Claude Code plugin via `/plugin marketplace add`, the installation may fail with a timeout error if your environment cannot reach `github.com` on port 443 (HTTPS):
 
 ```
-Failed to download/cache plugin webview-devtools-mcp: Failed to clone repository:
+Failed to download/cache plugin remote-webview-debugger: Failed to clone repository:
   Cloning into '...'...
   fatal: unable to access 'https://github.com/ilharp/webview-devtools-mcp.git/':
   Failed to connect to github.com port 443
@@ -256,11 +256,11 @@ GitHub operations instead of HTTPS.
 
 **Workaround 2: Install via CLI instead**
 
-If the plugin marketplace approach fails, you can install `webview-devtools-mcp`
+If the plugin marketplace approach fails, you can install `remote-webview-debugger`
 as an MCP server directly without cloning the repository:
 
 ```sh
-claude mcp add webview-devtools --scope user npx webview-devtools-mcp@latest
+claude mcp add remote-webview --scope user npx remote-webview-debugger@latest
 ```
 
 This bypasses the git clone entirely and uses npm/npx to fetch the package. Note

@@ -1,12 +1,14 @@
-# webview-devtools-mcp
+# remote-webview-debugger
 
-[![npm webview-devtools-mcp package](https://img.shields.io/npm/v/webview-devtools-mcp.svg)](https://npmjs.org/package/webview-devtools-mcp)
+[![npm remote-webview-debugger package](https://img.shields.io/npm/v/remote-webview-debugger.svg)](https://npmjs.org/package/remote-webview-debugger)
+
+Let AI agents debug your users' live WebViews via MCP — remotely, by device code. See the [platform docs](./docs/platform.md).
 
 DevTools for any WebView — no remote-debugging port required.
 Works in Safari/iOS WebView/Lark Web App and more.
 Based on [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) and [chii](https://github.com/liriliri/chii).
 
-`webview-devtools-mcp` is a Model Context Protocol (MCP) server for AI coding agents such as Claude Code, Cursor, Copilot, Gemini CLI, and Antigravity. It lets an agent inspect and automate a WebView or web page that you explicitly instrument with `target.js`: take snapshots and screenshots, click and type, inspect console messages and network requests, evaluate JavaScript, and debug live app state.
+`remote-webview-debugger` is a Model Context Protocol (MCP) server for AI coding agents such as Claude Code, Cursor, Copilot, Gemini CLI, and Antigravity. It lets an agent inspect and automate a WebView or web page that you explicitly instrument with `target.js`: take snapshots and screenshots, click and type, inspect console messages and network requests, evaluate JavaScript, and debug live app state.
 
 Unlike browser-launching MCP servers, this server does **not** open a browser tab for you. It starts a local debugging bridge and waits for your WebView/page to connect back.
 
@@ -20,7 +22,7 @@ Unlike browser-launching MCP servers, this server does **not** open a browser ta
 
 ## How it works
 
-1. Your MCP client starts `webview-devtools-mcp`.
+1. Your MCP client starts `remote-webview-debugger`.
 2. The server listens on `--host`/`--port` and serves `target.js`.
 3. You add a `<script>` tag for that `target.js` to the starting HTML that your WebView loads.
 4. When the WebView opens or reloads, it connects to the MCP server.
@@ -47,25 +49,25 @@ Add the following config to your MCP client:
 ```json
 {
   "mcpServers": {
-    "webview-devtools": {
+    "remote-webview": {
       "command": "npx",
-      "args": ["-y", "webview-devtools-mcp@latest"]
+      "args": ["-y", "remote-webview-debugger@latest"]
     }
   }
 }
 ```
 
 > [!NOTE]
-> Using `webview-devtools-mcp@latest` ensures that your MCP client will always use the latest version of the webview-devtools-mcp.
+> Using `remote-webview-debugger@latest` ensures that your MCP client will always use the latest version of the remote-webview-debugger.
 
 By default the server listens on `127.0.0.1:9333`. If you change the port, the script URL you inject must use the same port:
 
 ```json
 {
   "mcpServers": {
-    "webview-devtools": {
+    "remote-webview": {
       "command": "npx",
-      "args": ["-y", "webview-devtools-mcp@latest", "--port=9334"]
+      "args": ["-y", "remote-webview-debugger@latest", "--port=9334"]
     }
   }
 }
@@ -76,9 +78,9 @@ If you are interested in doing only basic browser tasks, use the `--slim` mode:
 ```json
 {
   "mcpServers": {
-    "webview-devtools": {
+    "remote-webview": {
       "command": "npx",
-      "args": ["-y", "webview-devtools-mcp@latest", "--slim"]
+      "args": ["-y", "remote-webview-debugger@latest", "--slim"]
     }
   }
 }
@@ -110,7 +112,7 @@ For best results, place the script early in the document, for example in `<head>
 After your MCP client has started the server and your WebView has loaded the instrumented HTML, ask your agent to inspect the connected page, for example:
 
 ```text
-List connected pages using webview-devtools-mcp and take a snapshot of the current page.
+List connected pages using remote-webview-debugger and take a snapshot of the current page.
 ```
 
 If no page appears, reload the WebView and verify that the `target.js` URL is reachable from the WebView environment.
@@ -126,11 +128,11 @@ Use a host address that the device can reach:
    ```json
    {
      "mcpServers": {
-       "webview-devtools": {
+       "remote-webview": {
          "command": "npx",
          "args": [
            "-y",
-           "webview-devtools-mcp@latest",
+           "remote-webview-debugger@latest",
            "--host=0.0.0.0",
            "--port=9333"
          ]
@@ -155,10 +157,10 @@ For emulators, use the address that the emulator exposes for the host machine wh
 
 <details>
   <summary>Amp</summary>
-  Follow https://ampcode.com/manual#mcp and use the config provided above. You can also install webview-devtools-mcp using the CLI:
+  Follow https://ampcode.com/manual#mcp and use the config provided above. You can also install remote-webview-debugger using the CLI:
 
 ```bash
-amp mcp add webview-devtools -- npx webview-devtools-mcp@latest
+amp mcp add remote-webview -- npx remote-webview-debugger@latest
 ```
 
 </details>
@@ -166,16 +168,16 @@ amp mcp add webview-devtools -- npx webview-devtools-mcp@latest
 <details>
   <summary>Antigravity</summary>
 
-To use webview-devtools-mcp follow the instructions from <a href="https://antigravity.google/docs/mcp">Antigravity's docs</a> to install a custom MCP server. Add the following config to the MCP servers config:
+To use remote-webview-debugger follow the instructions from <a href="https://antigravity.google/docs/mcp">Antigravity's docs</a> to install a custom MCP server. Add the following config to the MCP servers config:
 
 ```bash
 {
   "mcpServers": {
-    "webview-devtools": {
+    "remote-webview": {
       "command": "npx",
       "args": [
         "-y",
-        "webview-devtools-mcp@latest"
+        "remote-webview-debugger@latest"
       ]
     }
   }
@@ -189,15 +191,15 @@ To use webview-devtools-mcp follow the instructions from <a href="https://antigr
 
 **Install via CLI (MCP only)**
 
-Use the Claude Code CLI to add the webview-devtools-mcp (<a href="https://code.claude.com/docs/en/mcp">guide</a>):
+Use the Claude Code CLI to add the remote-webview-debugger (<a href="https://code.claude.com/docs/en/mcp">guide</a>):
 
 ```bash
-claude mcp add webview-devtools --scope user npx webview-devtools-mcp@latest
+claude mcp add remote-webview --scope user npx remote-webview-debugger@latest
 ```
 
 **Install as a Plugin (MCP + Skills)**
 
-To install webview-devtools-mcp with skills, add the marketplace registry in Claude Code:
+To install remote-webview-debugger with skills, add the marketplace registry in Claude Code:
 
 ```sh
 /plugin marketplace add ilharp/webview-devtools-mcp
@@ -206,7 +208,7 @@ To install webview-devtools-mcp with skills, add the marketplace registry in Cla
 Then, install the plugin:
 
 ```sh
-/plugin install webview-devtools-mcp@webview-devtools-plugins
+/plugin install remote-webview-debugger@remote-webview-debugger-plugins
 ```
 
 Restart Claude Code to have the MCP server and skills load (check with `/skills`).
@@ -224,10 +226,10 @@ Restart Claude Code to have the MCP server and skills load (check with `/skills`
 <details>
   <summary>Codex</summary>
   Follow the <a href="https://developers.openai.com/codex/mcp/#configure-with-the-cli">configure MCP guide</a>
-  using the standard config from above. You can also install webview-devtools-mcp using the Codex CLI:
+  using the standard config from above. You can also install remote-webview-debugger using the Codex CLI:
 
 ```bash
-codex mcp add webview-devtools -- npx webview-devtools-mcp@latest
+codex mcp add remote-webview -- npx remote-webview-debugger@latest
 ```
 
 </details>
@@ -235,10 +237,10 @@ codex mcp add webview-devtools -- npx webview-devtools-mcp@latest
 <details>
   <summary>Command Code</summary>
 
-Use the Command Code CLI to add webview-devtools-mcp (<a href="https://commandcode.ai/docs/mcp">MCP guide</a>):
+Use the Command Code CLI to add remote-webview-debugger (<a href="https://commandcode.ai/docs/mcp">MCP guide</a>):
 
 ```bash
-cmd mcp add webview-devtools --scope user npx webview-devtools-mcp@latest
+cmd mcp add remote-webview --scope user npx remote-webview-debugger@latest
 ```
 
 </details>
@@ -260,9 +262,9 @@ Start the dialog to add a new MCP server by running:
 
 Configure the following fields and press `CTRL+S` to save the configuration:
 
-- **Server name:** `webview-devtools`
+- **Server name:** `remote-webview`
 - **Server Type:** `[1] Local`
-- **Command:** `npx -y webview-devtools-mcp@latest`
+- **Command:** `npx -y remote-webview-debugger@latest`
 
 </details>
 
@@ -271,7 +273,7 @@ Configure the following fields and press `CTRL+S` to save the configuration:
 
 **Install as a Plugin (Recommended)**
 
-The easiest way to get up and running is to install `webview-devtools-mcp` as an agent plugin.
+The easiest way to get up and running is to install `remote-webview-debugger` as an agent plugin.
 This bundles the **MCP server** and all **skills** together, so your agent gets both the tools
 and the expert guidance it needs to use them effectively.
 
@@ -279,7 +281,7 @@ and the expert guidance it needs to use them effectively.
 2.  Search for and run the **Chat: Install Plugin From Source** command.
 3.  Paste in our repository name: `ilharp/webview-devtools-mcp`.
 
-That's it! Your agent is now supercharged with webview-devtools-mcp capabilities.
+That's it! Your agent is now supercharged with remote-webview-debugger capabilities.
 
 </details>
 
@@ -288,7 +290,7 @@ That's it! Your agent is now supercharged with webview-devtools-mcp capabilities
 
 **Click the button to install:**
 
-[<img src="https://cursor.com/deeplink/mcp-install-dark.svg" alt="Install in Cursor">](https://cursor.com/en/install-mcp?name=webview-devtools&config=eyJjb21tYW5kIjoibnB4IC15IHdlYnZpZXctZGV2dG9vbHMtbWNwQGxhdGVzdCJ9)
+[<img src="https://cursor.com/deeplink/mcp-install-dark.svg" alt="Install in Cursor">](https://cursor.com/en/install-mcp?name=remote-webview&config=eyJjb21tYW5kIjoibnB4IC15IHdlYnZpZXctZGV2dG9vbHMtbWNwQGxhdGVzdCJ9)
 
 **Or install manually:**
 
@@ -298,23 +300,23 @@ Go to `Cursor Settings` -> `MCP` -> `New MCP Server`. Use the config provided ab
 
 <details>
   <summary>Factory CLI</summary>
-Use the Factory CLI to add webview-devtools-mcp (<a href="https://docs.factory.ai/cli/configuration/mcp">guide</a>):
+Use the Factory CLI to add remote-webview-debugger (<a href="https://docs.factory.ai/cli/configuration/mcp">guide</a>):
 
 ```bash
-droid mcp add webview-devtools "npx -y webview-devtools-mcp@latest"
+droid mcp add remote-webview "npx -y remote-webview-debugger@latest"
 ```
 
 </details>
 
 <details>
   <summary>Gemini CLI</summary>
-Install webview-devtools-mcp using the Gemini CLI.
+Install remote-webview-debugger using the Gemini CLI.
 
 **Project wide:**
 
 ```bash
 # Either MCP only:
-gemini mcp add webview-devtools npx webview-devtools-mcp@latest
+gemini mcp add remote-webview npx remote-webview-debugger@latest
 # Or as a Gemini extension (MCP+Skills):
 gemini extensions install --auto-update https://github.com/ilharp/webview-devtools-mcp
 ```
@@ -322,7 +324,7 @@ gemini extensions install --auto-update https://github.com/ilharp/webview-devtoo
 **Globally:**
 
 ```bash
-gemini mcp add -s user webview-devtools npx webview-devtools-mcp@latest
+gemini mcp add -s user remote-webview npx remote-webview-debugger@latest
 ```
 
 Alternatively, follow the <a href="https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md#how-to-set-up-your-mcp-server">MCP guide</a> and use the standard config from above.
@@ -339,7 +341,7 @@ Alternatively, follow the <a href="https://github.com/google-gemini/gemini-cli/b
   <summary>Grok Build CLI</summary>
 
 ```bash
-grok mcp add webview-devtools npx webview-devtools-mcp@latest
+grok mcp add remote-webview npx remote-webview-debugger@latest
 ```
 
 See the <a href="https://docs.x.ai/build/features/skills-plugins-marketplaces">docs</a> for more options
@@ -349,7 +351,7 @@ See the <a href="https://docs.x.ai/build/features/skills-plugins-marketplaces">d
   <summary>JetBrains AI Assistant & Junie</summary>
 
 Go to `Settings | Tools | AI Assistant | Model Context Protocol (MCP)` -> `Add`. Use the config provided above.
-The same way webview-devtools-mcp can be configured for JetBrains Junie in `Settings | Tools | Junie | MCP Settings` -> `Add`. Use the config provided above.
+The same way remote-webview-debugger can be configured for JetBrains Junie in `Settings | Tools | Junie | MCP Settings` -> `Add`. Use the config provided above.
 
 </details>
 
@@ -369,10 +371,10 @@ Add in ~/.vibe/config.toml:
 
 ```toml
 [[mcp_servers]]
-name = "webview-devtools"
+name = "remote-webview"
 transport = "stdio"
 command = "npx"
-args = ["webview-devtools-mcp@latest"]
+args = ["remote-webview-debugger@latest"]
 ```
 
 </details>
@@ -386,9 +388,9 @@ Add the following configuration to your `opencode.json` file. If you don't have 
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "webview-devtools": {
+    "remote-webview": {
       "type": "local",
-      "command": ["npx", "-y", "webview-devtools-mcp@latest"]
+      "command": ["npx", "-y", "remote-webview-debugger@latest"]
     }
   }
 }
@@ -408,18 +410,18 @@ Alternatively, follow the <a href="https://docs.qoder.com/user-guide/chat/model-
 <details>
   <summary>Qoder CLI</summary>
 
-Install webview-devtools-mcp using the Qoder CLI (<a href="https://docs.qoder.com/cli/using-cli#mcp-servers">guide</a>):
+Install remote-webview-debugger using the Qoder CLI (<a href="https://docs.qoder.com/cli/using-cli#mcp-servers">guide</a>):
 
 **Project wide:**
 
 ```bash
-qodercli mcp add webview-devtools -- npx webview-devtools-mcp@latest
+qodercli mcp add remote-webview -- npx remote-webview-debugger@latest
 ```
 
 **Globally:**
 
 ```bash
-qodercli mcp add -s user webview-devtools -- npx webview-devtools-mcp@latest
+qodercli mcp add -s user remote-webview -- npx remote-webview-debugger@latest
 ```
 
 </details>
@@ -429,7 +431,7 @@ qodercli mcp add -s user webview-devtools -- npx webview-devtools-mcp@latest
 
 **Click the button to install:**
 
-[<img src="https://img.shields.io/badge/Visual_Studio-Install-C16FDE?logo=visualstudio&logoColor=white" alt="Install in Visual Studio">](https://vs-open.link/mcp-install?%7B%22name%22%3A%22webview-devtools%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22webview-devtools-mcp%40latest%22%5D%7D)
+[<img src="https://img.shields.io/badge/Visual_Studio-Install-C16FDE?logo=visualstudio&logoColor=white" alt="Install in Visual Studio">](https://vs-open.link/mcp-install?%7B%22name%22%3A%22remote-webview%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22remote-webview-debugger%40latest%22%5D%7D)
 
 </details>
 
@@ -451,7 +453,7 @@ Go to `Settings | AI | Manage MCP Servers` -> `+ Add` to [add an MCP Server](htt
 After the WebView is open and connected, enter a prompt like this in your MCP client:
 
 ```text
-List connected pages using webview-devtools-mcp and take a text snapshot.
+List connected pages using remote-webview-debugger and take a text snapshot.
 ```
 
 Your MCP client should report the connected page and return an text snapshot. From there you can ask it to click, fill forms, evaluate JavaScript, inspect console messages, inspect network requests, or take screenshots.
@@ -500,7 +502,7 @@ If you run into any issues, checkout our [troubleshooting guide](./docs/troubles
 
 ## Configuration
 
-webview-devtools-mcp supports the following configuration option:
+remote-webview-debugger supports the following configuration option:
 
 <!-- BEGIN AUTO GENERATED OPTIONS -->
 
@@ -647,9 +649,9 @@ Pass them via the `args` property in the JSON configuration. For example:
 ```json
 {
   "mcpServers": {
-    "webview-devtools": {
+    "remote-webview": {
       "command": "npx",
-      "args": ["webview-devtools-mcp@latest", "--port=9334"]
+      "args": ["remote-webview-debugger@latest", "--port=9334"]
     }
   }
 }
@@ -665,7 +667,7 @@ Remember to keep the injected script URL in sync with these options:
 
 ### Instrumented WebViews, not launched browser tabs
 
-`webview-devtools-mcp` can inspect and automate pages that have loaded `target.js`. It cannot inject the script into an arbitrary page by itself, and it cannot create a new WebView for you. If `list_pages` returns no pages, open or reload the WebView and verify that the script URL is reachable from that runtime.
+`remote-webview-debugger` can inspect and automate pages that have loaded `target.js`. It cannot inject the script into an arbitrary page by itself, and it cannot create a new WebView for you. If `list_pages` returns no pages, open or reload the WebView and verify that the script URL is reachable from that runtime.
 
 ### Navigation
 
@@ -673,7 +675,7 @@ Remember to keep the injected script URL in sync with these options:
 
 ### Security and privacy
 
-`webview-devtools-mcp` exposes the connected page to MCP clients. A connected agent may inspect page content, read console output, observe network requests, execute JavaScript, click, type, and otherwise interact with the page.
+`remote-webview-debugger` exposes the connected page to MCP clients. A connected agent may inspect page content, read console output, observe network requests, execute JavaScript, click, type, and otherwise interact with the page.
 
 Only connect pages and MCP clients that you trust. Avoid opening sensitive personal or production data in an instrumented WebView unless you intend to make it available to the connected MCP client.
 

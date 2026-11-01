@@ -1,11 +1,11 @@
 {
-  "name": "webview-devtools-mcp",
+  "name": "remote-webview-debugger",
   "version": "0.1.0",
   "mcpServers": {
-    "webview-devtools": {
+    "remote-webview": {
       "command": "npx",
       "args": [
-        "webview-devtools-mcp@0.1.0"
+        "remote-webview-debugger@0.1.0"
       ]
     }
   }

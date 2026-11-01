@@ -1,6 +1,6 @@
 ---
-name: webview-devtools
-description: 'Use webview-devtools-mcp to inspect and automate an already-instrumented WebView/page: choose this skill when the user’s target environment is configured so the page injects wdmcp’s target.js (or the user is explicitly asking to work with such a configured WebView). If the page is not yet injecting target.js, do not start by using the tools; first help the user configure or add the target.js injection, then use tools after the WebView connects.'
+name: remote-webview
+description: 'Use remote-webview-debugger to inspect and automate an already-instrumented WebView/page: choose this skill when the user’s target environment is configured so the page injects wdmcp’s target.js (or the user is explicitly asking to work with such a configured WebView). If the page is not yet injecting target.js, do not start by using the tools; first help the user configure or add the target.js injection, then use tools after the WebView connects.'
 ---
 
 ## Core Concepts

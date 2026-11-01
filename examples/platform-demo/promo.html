@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>双 11 会员日</title>
+    <script src="/v1/sdk.js"></script>
+    <script src="rwd-boot.js"></script>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header><span class="spacer"></span><h1>双 11 会员日</h1><span class="spacer"></span></header>
+    <main>
+      <div class="hero" style="background: linear-gradient(120deg, #ff6a3d, #ff9a3d)" aria-hidden="true">🎁</div>
+      <div class="section">
+        <h2>满 300 减 40</h2>
+        <p class="muted">活动时间：11 月 1 日 - 11 月 11 日。每个账号限领一张。</p>
+        <button class="primary" id="claim" type="button">领取优惠券</button>
+        <p id="claimed" class="muted"></p>
+      </div>
+      <a href="index.html">去逛逛 ›</a>
+    </main>
+    <script src="shop.js"></script>
+    <script>
+      document.getElementById('claim').addEventListener('click', function () {
+        document.getElementById('claimed').textContent = '已领取：满 300 减 40（优惠码 VIP40）';
+        this.disabled = true;
+      });
+    </script>
+  </body>
+</html>

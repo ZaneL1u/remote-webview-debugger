@@ -1,0 +1,216 @@
+import { useQuery } from '@tanstack/react-query'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { ChevronRightIcon, FileStackIcon, SmartphoneIcon, UserIcon } from 'lucide-react'
+import { useMemo, useState } from 'react'
+
+import { EmptyState } from '@/components/empty-state'
+import { InlineError } from '@/components/route-states'
+import { ControlBadge, HelpBadge, OnlineDot } from '@/components/status'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { platformLabel, relativeTime, summarizeUA } from '@/lib/format'
+import { devicesQuery } from '@/lib/queries'
+import type { Device, DeviceStatusFilter, Project } from '@/lib/types'
+import { cn } from '@/lib/utils'
+
+const filters: { value: DeviceStatusFilter; label: string }[] = [
+  { value: 'online', label: '在线' },
+  { value: 'waiting', label: '等待接入' },
+  { value: 'all', label: '全部' },
+]
+
+/** Help first, then online, then most recently seen (the API already sorts; this keeps it stable). */
+function sortDevices(list: Device[]) {
+  return [...list].sort(
+    (a, b) => Number(b.help) - Number(a.help) || Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt,
+  )
+}
+
+export function DevicesTab({ project }: { project: Project }) {
+  const [status, setStatus] = useState<DeviceStatusFilter>('online')
+  const devices = useQuery(devicesQuery(project.id, status))
+  const list = useMemo(() => (devices.data ? sortDevices(devices.data) : []), [devices.data])
+  const helpCount = list.filter((d) => d.help).length
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <ToggleGroup
+          value={[status]}
+          onValueChange={(v) => v[0] && setStatus(v[0] as DeviceStatusFilter)}
+          aria-label="设备状态筛选"
+        >
+          {filters.map((f) => (
+            <ToggleGroupItem key={f.value} value={f.value}>
+              {f.label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+        <div className="flex items-center gap-3 text-xs text-muted-foreground">
+          {helpCount > 0 && <span className="font-medium text-destructive">{helpCount} 台设备求助中</span>}
+          <span className="flex items-center gap-1.5">
+            <span className="size-1.5 animate-pulse rounded-full bg-success" />
+            每 2 秒自动刷新
+          </span>
+        </div>
+      </div>
+
+      <Card className="gap-0 overflow-hidden py-0">
+        {devices.isPending ? (
+          <div className="divide-y">
+            {Array.from({ length: 4 }, (_, i) => (
+              <div key={i} className="flex items-center gap-4 px-4 py-3.5">
+                <Skeleton className="h-4 w-24" />
+                <Skeleton className="h-4 w-20" />
+                <Skeleton className="ml-auto h-4 w-16" />
+              </div>
+            ))}
+          </div>
+        ) : devices.isError ? (
+          <InlineError error={devices.error} onRetry={() => devices.refetch()} />
+        ) : list.length === 0 ? (
+          <EmptyState
+            icon={<SmartphoneIcon />}
+            title={status === 'online' ? '暂无在线设备' : status === 'waiting' ? '暂无等待接入的设备' : '还没有设备上线过'}
+            description={
+              project.totalDevices === 0
+                ? '把接入代码加到页面后，打开页面的设备会出现在这里。'
+                : '设备打开接入了 SDK 的页面后会出现在这里。'
+            }
+            action={
+              project.totalDevices === 0 ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  render={<Link to="/projects/$projectId" params={{ projectId: project.id }} search={{ tab: 'integration' }} />}
+                >
+                  查看接入指引
+                </Button>
+              ) : status !== 'all' ? (
+                <Button variant="outline" size="sm" onClick={() => setStatus('all')}>
+                  查看全部设备
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <>
+            <DeviceTable devices={list} projectId={project.id} />
+            <DeviceCards devices={list} projectId={project.id} />
+          </>
+        )}
+      </Card>
+    </div>
+  )
+}
+
+function DeviceTable({ devices, projectId }: { devices: Device[]; projectId: string }) {
+  const navigate = useNavigate()
+  return (
+    <div className="hidden md:block">
+      <Table>
+        <TableHeader className="bg-muted/40">
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="pl-4">设备码</TableHead>
+            <TableHead>用户 ID</TableHead>
+            <TableHead>平台</TableHead>
+            <TableHead>App 版本</TableHead>
+            <TableHead className="text-right">页面</TableHead>
+            <TableHead>控制状态</TableHead>
+            <TableHead className="pr-4 text-right">最近在线</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {devices.map((d) => (
+            <TableRow
+              key={d.id}
+              className={cn('cursor-pointer', d.help && 'bg-destructive-soft/60 hover:bg-destructive-soft')}
+              onClick={() =>
+                void navigate({ to: '/projects/$projectId/devices/$deviceId', params: { projectId, deviceId: d.id } })
+              }
+            >
+              <TableCell className={cn('pl-4', d.help && 'shadow-[inset_3px_0_0_var(--destructive)]')}>
+                <div className="flex items-center gap-2">
+                  <OnlineDot online={d.online} />
+                  <Link
+                    to="/projects/$projectId/devices/$deviceId"
+                    params={{ projectId, deviceId: d.id }}
+                    className="font-mono font-medium tracking-wide hover:underline"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {d.code}
+                  </Link>
+                  {d.help && <HelpBadge />}
+                </div>
+              </TableCell>
+              <TableCell className="max-w-40 truncate text-muted-foreground" title={d.userId ?? undefined}>
+                {d.userId ?? '—'}
+              </TableCell>
+              <TableCell className="max-w-56" title={d.ua}>
+                <span>{platformLabel(d.platform)}</span>
+                <span className="block truncate text-xs text-muted-foreground">{summarizeUA(d.ua)}</span>
+              </TableCell>
+              <TableCell className="text-muted-foreground">{d.app?.version ?? '—'}</TableCell>
+              <TableCell className="text-right tabular-nums">{d.pages}</TableCell>
+              <TableCell>
+                <ControlBadge state={d.control} agent={d.agent} />
+              </TableCell>
+              <TableCell className="pr-4 text-right text-muted-foreground" title={new Date(d.lastSeenAt).toLocaleString()}>
+                {d.online ? <span className="text-success">在线</span> : relativeTime(d.lastSeenAt)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  )
+}
+
+function DeviceCards({ devices, projectId }: { devices: Device[]; projectId: string }) {
+  return (
+    <ul className="divide-y md:hidden">
+      {devices.map((d) => (
+        <li key={d.id}>
+          <Link
+            to="/projects/$projectId/devices/$deviceId"
+            params={{ projectId, deviceId: d.id }}
+            className={cn(
+              'flex items-center gap-3 px-4 py-3 active:bg-muted/60',
+              d.help && 'bg-destructive-soft/60 shadow-[inset_3px_0_0_var(--destructive)]',
+            )}
+          >
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <OnlineDot online={d.online} />
+                <span className="font-mono font-medium tracking-wide">{d.code}</span>
+                {d.help && <HelpBadge />}
+                <ControlBadge state={d.control} agent={d.agent} />
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span>
+                  {platformLabel(d.platform)}
+                  {d.app?.version ? ` · v${d.app.version}` : ''}
+                </span>
+                {d.userId && (
+                  <span className="flex items-center gap-1">
+                    <UserIcon className="size-3" />
+                    {d.userId}
+                  </span>
+                )}
+                <span className="flex items-center gap-1">
+                  <FileStackIcon className="size-3" />
+                  {d.pages} 个页面
+                </span>
+                <span>{d.online ? '在线' : relativeTime(d.lastSeenAt)}</span>
+              </div>
+            </div>
+            <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
+          </Link>
+        </li>
+      ))}
+    </ul>
+  )
+}

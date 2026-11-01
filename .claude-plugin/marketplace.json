@@ -1,7 +1,7 @@
 {
-  "name": "webview-devtools-mcp-plugins",
+  "name": "remote-webview-debugger-plugins",
   "version": "0.1.0",
-  "description": "Bundled plugins for webview-devtools-mcp.",
+  "description": "Bundled plugins for remote-webview-debugger.",
   "repository": "https://github.com/ilharp/webview-devtools-mcp",
   "owner": {
     "name": "Il Harper",
@@ -9,7 +9,7 @@
   },
   "plugins": [
     {
-      "name": "webview-devtools-mcp",
+      "name": "remote-webview-debugger",
       "source": "./",
       "description": "DevTools for any WebView — no remote-debugging port required. Works in Safari/iOS WebView/Lark Web App and more."
     }

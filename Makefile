@@ -41,12 +41,12 @@ build-chii: build-chobitsu
 
 .PHONY: build-cdmcp
 build-cdmcp:
-	yarn workspace webview-devtools-mcp prepare
-	yarn workspace webview-devtools-mcp bundle
+	yarn workspace remote-webview-debugger prepare
+	yarn workspace remote-webview-debugger bundle
 
 .PHONY: cdmcp-gen
 cdmcp-gen:
-	yarn workspace webview-devtools-mcp gen
+	yarn workspace remote-webview-debugger gen
 
 .PHONY: npm-pack
 npm-pack:
@@ -56,3 +56,25 @@ npm-pack:
 copy-chobitsu-dist:
 	mkdir -p packages/chrome-devtools-mcp/build/server
 	cp packages/chii/public/target.js packages/chrome-devtools-mcp/build/server/target.js
+
+# --- platform (gateway + sdk + console) ---
+
+GOOS ?= $(shell go env GOOS)
+GOARCH ?= $(shell go env GOARCH)
+RWD_VERSION ?= 0.1.0
+
+.PHONY: platform sdk console gateway
+platform: sdk console .WAIT gateway
+
+sdk:
+	cd sdk && npm ci && npm run build
+
+console:
+	cd console && npm ci && npm run build
+
+# Embeds sdk/dist/sdk.js and console/dist into the binary.
+gateway:
+	gateway/scripts/embed.sh stage console/dist sdk/dist/sdk.js
+	cd gateway && CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath \
+		-ldflags "-s -w -X main.version=$(RWD_VERSION)" -o bin/rwd-$(GOOS)-$(GOARCH) ./cmd/rwd; \
+		status=$$?; cd .. && gateway/scripts/embed.sh reset; exit $$status

@@ -1,5 +1,5 @@
 {
-  "name": "webview-devtools-mcp",
+  "name": "remote-webview-debugger",
   "description": "DevTools for any WebView — no remote-debugging port required. Works in Safari/iOS WebView/Lark Web App and more.",
   "version": "0.1.0",
   "author": {
@@ -8,10 +8,10 @@
   "homepage": "https://github.com/ilharp/webview-devtools-mcp",
   "repository": "https://github.com/ilharp/webview-devtools-mcp",
   "mcpServers": {
-    "webview-devtools": {
+    "remote-webview": {
       "command": "npx",
       "args": [
-        "webview-devtools-mcp@0.1.0"
+        "remote-webview-debugger@0.1.0"
       ]
     }
   }

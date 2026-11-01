@@ -1,45 +1,45 @@
-# webview-devtools CLI
+# remote-webview CLI
 
-The `webview-devtools-mcp` package includes an **experimental** CLI interface for inspecting and automating an already-instrumented WebView or web page from your terminal. It is useful for debugging, smoke tests, and scripts that need to call the same tools exposed through the MCP server.
+The `remote-webview-debugger` package includes an **experimental** CLI interface for inspecting and automating an already-instrumented WebView or web page from your terminal. It is useful for debugging, smoke tests, and scripts that need to call the same tools exposed through the MCP server.
 
-The CLI does not launch a browser or create a WebView for you. It starts or talks to a background `webview-devtools-mcp` daemon, and that daemon waits for a WebView/page that has loaded `target.js` to connect back.
+The CLI does not launch a browser or create a WebView for you. It starts or talks to a background `remote-webview-debugger` daemon, and that daemon waits for a WebView/page that has loaded `target.js` to connect back.
 
 ## Getting started
 
-Install the package globally to make the `webview-devtools` command available:
+Install the package globally to make the `remote-webview` command available:
 
 ```sh
-npm i webview-devtools-mcp@latest -g
-webview-devtools status # check if install worked.
+npm i remote-webview-debugger@latest -g
+remote-webview status # check if install worked.
 ```
 
 ## How it works
 
-The CLI acts as a client to a background `webview-devtools-mcp` daemon (uses Unix sockets on Linux/Mac and named pipes on Windows).
+The CLI acts as a client to a background `remote-webview-debugger` daemon (uses Unix sockets on Linux/Mac and named pipes on Windows).
 
 - **Automatic Start**: The first time you call a tool (e.g., `list_pages`), the CLI automatically starts the MCP server in the background if it is not already running.
 - **WebView Connection**: A page appears only after your WebView/page loads `target.js` and connects back to the daemon.
 - **Persistence**: The same background daemon is reused for subsequent commands, preserving connected pages while they remain open.
-- **Manual Control**: You can explicitly manage the background process using `start`, `stop`, and `status`. The `start` command forwards supported arguments to the underlying MCP server. Run `webview-devtools start --help` for the supported arguments.
+- **Manual Control**: You can explicitly manage the background process using `start`, `stop`, and `status`. The `start` command forwards supported arguments to the underlying MCP server. Run `remote-webview start --help` for the supported arguments.
 
 ```sh
 # Check if the daemon is running
-webview-devtools status
+remote-webview status
 
 # Start the daemon on the default local address (127.0.0.1:9333)
-webview-devtools start
+remote-webview start
 
 # List connected instrumented WebViews/pages
-webview-devtools list_pages
+remote-webview list_pages
 
 # Take a text snapshot of the selected page
-webview-devtools take_snapshot
+remote-webview take_snapshot
 
 # Take a screenshot and save it to a file
-webview-devtools take_screenshot --filePath screenshot.png
+remote-webview take_screenshot --filePath screenshot.png
 
 # Stop the background daemon when finished
-webview-devtools stop
+remote-webview stop
 ```
 
 ## Inject `target.js`
@@ -53,7 +53,7 @@ Before the CLI can see a page, add the script served by the daemon to the starti
 If you start the daemon with a different `--host` or `--port`, the injected script URL must use the same host and port:
 
 ```sh
-webview-devtools start --port 9334
+remote-webview start --port 9334
 ```
 
 ```html
@@ -70,7 +70,7 @@ Use a host address reachable from the device:
 
 ```sh
 # Listen on all network interfaces on the PC
-webview-devtools start --host 0.0.0.0 --port 9333
+remote-webview start --host 0.0.0.0 --port 9333
 ```
 
 Then inject the PC's reachable address in the WebView's starting HTML, for example:
@@ -86,7 +86,7 @@ Make sure the device can reach the PC and that your firewall allows inbound TCP 
 The CLI supports tools that are available in the MCP server without additional interactive setup (see [Tool reference](./tool-reference.md)). Some generated MCP tools are excluded from the CLI, such as `wait_for` and `fill_form`.
 
 ```sh
-webview-devtools <tool> [arguments] [flags]
+remote-webview <tool> [arguments] [flags]
 ```
 
 - **Required Arguments**: Passed as positional arguments.
@@ -97,30 +97,30 @@ webview-devtools <tool> [arguments] [flags]
 **Page discovery and snapshots:**
 
 ```sh
-webview-devtools list_pages
-webview-devtools select_page 0
-webview-devtools take_snapshot
+remote-webview list_pages
+remote-webview select_page 0
+remote-webview take_snapshot
 ```
 
 **Interaction:**
 
 ```sh
 # Click an element by its UID from a snapshot
-webview-devtools click "element-uid-123"
+remote-webview click "element-uid-123"
 
 # Fill a form field
-webview-devtools fill "input-uid-456" "search query"
+remote-webview fill "input-uid-456" "search query"
 ```
 
 **Debugging:**
 
 ```sh
 # Evaluate JavaScript in the selected page
-webview-devtools evaluate_script "() => document.title"
+remote-webview evaluate_script "() => document.title"
 
 # Inspect console output and network requests
-webview-devtools list_console_messages
-webview-devtools list_network_requests
+remote-webview list_console_messages
+remote-webview list_network_requests
 ```
 
 ## Output format
@@ -136,8 +136,8 @@ chrome-devtools list_pages --output-format=json
 If the CLI hangs or fails to connect, first verify that the daemon is running and that your WebView has loaded the matching `target.js` URL.
 
 ```sh
-webview-devtools status
-webview-devtools list_pages
+remote-webview status
+remote-webview list_pages
 ```
 
 If no page appears, reload the WebView and check that `http://<host>:<port>/target.js` is reachable from the WebView runtime.
@@ -145,18 +145,18 @@ If no page appears, reload the WebView and check that `http://<host>:<port>/targ
 To restart the daemon:
 
 ```sh
-webview-devtools stop
-webview-devtools start
+remote-webview stop
+remote-webview start
 ```
 
 For more verbose logs, set the `DEBUG` environment variable:
 
 ```sh
-DEBUG=* webview-devtools list_pages
+DEBUG=* remote-webview list_pages
 ```
 
 ## CLI generation
 
 Implemented in `scripts/generate-cli.ts`. Some commands are excluded from CLI generation such as `wait_for` and `fill_form`.
 
-`webview-devtools-mcp` args are also filtered in `src/bin/webview-devtools.ts` because not all args make sense in a CLI interface.
+`remote-webview-debugger` args are also filtered in `src/bin/remote-webview.ts` because not all args make sense in a CLI interface.
