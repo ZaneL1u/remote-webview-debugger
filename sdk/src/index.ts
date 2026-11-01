@@ -223,12 +223,16 @@ function setLevel(s: Session, level: unknown) {
   s.level = level == null ? null : toLevel(level)
 }
 
-function applyControl(s: Session, state: ControlState) {
+function agentName(control: any): string | undefined {
+  return control && control.agent && typeof control.agent.name === 'string' ? control.agent.name : undefined
+}
+
+function applyControl(s: Session, state: ControlState, agent?: string) {
   // The user took over or the agent left: nobody to ask on its behalf.
   if (state === 'user' || state === 'none') s.approvals.cancelConfirm()
   if (state === 'none') s.level = null
   s.control = state
-  s.ui.setControl(state)
+  s.ui.setControl(state, agent)
   lock().set(state === 'agent')
   write('localStorage', CONTROL_KEY, JSON.stringify({ s: state, at: Date.now() }))
 }
@@ -324,13 +328,13 @@ function onMessage(s: Session, msg: any) {
       s.label = msg.label || null
       s.ui.setLink('online', s.deviceCode || undefined)
       setLevel(s, msg.level != null ? msg.level : msg.control && msg.control.level)
-      applyControl(s, (msg.control && msg.control.state) || 'none')
+      applyControl(s, (msg.control && msg.control.state) || 'none', agentName(msg.control))
       storeHelp(s, !!msg.help)
       resolveWaiters()
       break
     case 'control':
       setLevel(s, msg.level)
-      applyControl(s, msg.state || 'none')
+      applyControl(s, msg.state || 'none', agentName(msg))
       break
     case 'attach_request':
       s.approvals.onAttachRequest(msg)

@@ -48,7 +48,9 @@ const POS_KEY = 'rwd:pill'
 const EDGE = 8
 // A tap that started before the dialog appeared must not answer it.
 const ARM_MS = 400
-const CURSOR_IDLE_MS = 4000
+// After an action the label shows what was done, then the agent's name again.
+const CURSOR_LABEL_MS = 2200
+const CURSOR_KEY = 'rwd:cursor'
 const FONT = `-apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif`
 
 const VERBS: { [kind in CursorKind]: string } = {
@@ -61,12 +63,14 @@ const VERBS: { [kind in CursorKind]: string } = {
   drop: '放到',
 }
 
-// The agent's pointer: an arrow in the brand gradient, tip at (0, 0).
-const ARROW = `<svg class="arrow" viewBox="0 0 28 32" aria-hidden="true">
+// The agent's pointer: a rounded navigation arrow in the brand gradient (the
+// multiplayer-cursor look, not a mouse pointer), tip at (0, 0).
+const ARROW = `<svg class="arrow" viewBox="0 0 26 26" aria-hidden="true">
 <defs><linearGradient id="rwd-g" x1="0" y1="0" x2="1" y2="1">
-<stop offset="0" stop-color="#8f7cff"/><stop offset=".55" stop-color="#5d5cf5"/><stop offset="1" stop-color="#2e6cff"/>
+<stop offset="0" stop-color="#9b8bff"/><stop offset=".5" stop-color="#5d5cf5"/><stop offset="1" stop-color="#2e6cff"/>
 </linearGradient></defs>
-<path d="M3 2.5 L3 25.5 L9.2 19.6 L13.4 29 L17.6 27.1 L13.5 17.9 L22.5 17.9 Z" fill="url(#rwd-g)" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+<path d="M3.2 1.6 L23.4 9.4 Q24.8 10 23.4 10.7 L14.6 14.6 L10.7 23.4 Q10 24.8 9.4 23.4 L1.6 3.2 Q1.1 1.1 3.2 1.6 Z"
+ fill="url(#rwd-g)" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/>
 </svg>`
 
 const CSS = `
@@ -134,19 +138,19 @@ const CSS = `
 }
 .cursor.on { opacity: 1; }
 .cursor .arrow {
-  position: absolute; left: -3px; top: -2px; width: 28px; height: 32px; overflow: visible;
-  filter: drop-shadow(0 4px 8px rgba(40, 50, 160, .38));
-  transform-origin: 3px 2px; transition: transform .12s ease;
+  position: absolute; left: -2px; top: -2px; width: 26px; height: 26px; overflow: visible;
+  filter: drop-shadow(0 3px 6px rgba(40, 50, 160, .4)) drop-shadow(0 0 10px rgba(93, 92, 245, .35));
+  transform-origin: 2px 2px; transition: transform .14s ease;
 }
-.cursor.press .arrow { transform: scale(.8); }
+.cursor.press .arrow { transform: scale(.78); }
 .cursor .tag {
-  position: absolute; left: 22px; top: 26px; max-width: 210px; padding: 4px 10px; border-radius: 999px;
-  background: linear-gradient(135deg, rgba(143, 124, 255, .94), rgba(46, 108, 255, .94)); color: #fff;
+  position: absolute; left: 20px; top: 22px; max-width: 220px; padding: 4px 10px; border-radius: 4px 12px 12px 12px;
+  background: linear-gradient(135deg, rgba(143, 124, 255, .96), rgba(46, 108, 255, .96)); color: #fff;
   font: 600 12px/16px ${FONT}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  box-shadow: 0 6px 16px rgba(46, 108, 255, .35);
+  box-shadow: 0 6px 16px rgba(46, 108, 255, .35); transition: max-width .2s ease;
 }
-.cursor.flip-x .tag { left: auto; right: 6px; }
-.cursor.flip-y .tag { top: auto; bottom: 8px; }
+.cursor.flip-x .tag { left: auto; right: 4px; border-radius: 12px 4px 12px 12px; }
+.cursor.flip-y .tag { top: auto; bottom: 6px; }
 .ripple {
   position: fixed; z-index: 3; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%;
   border: 2px solid rgba(86, 150, 255, .95); background: rgba(76, 141, 255, .18); pointer-events: none;
@@ -244,7 +248,8 @@ export class Ui {
   private cursor: HTMLElement
   private cursorTag: HTMLElement
   private cursorAt: { x: number; y: number } | null = null
-  private cursorIdle: ReturnType<typeof setTimeout> | undefined
+  private cursorLabel: ReturnType<typeof setTimeout> | undefined
+  private agent = 'AI'
   private panel: HTMLElement | null = null
   private control: ControlState = 'none'
   private link: LinkView = 'connecting'
@@ -423,9 +428,12 @@ export class Ui {
     this.render()
   }
 
-  setControl(state: ControlState) {
+  setControl(state: ControlState, agent?: string) {
+    if (agent) this.agent = agent
     this.control = state
-    if (state === 'none' || state === 'user') this.hideCursor()
+    // The pointer stays on screen for as long as the agent operates.
+    if (state === 'agent') this.showCursor()
+    else this.hideCursor()
     this.render()
   }
 
@@ -459,23 +467,20 @@ export class Ui {
     if (!from || !c.classList.contains('on')) {
       // Enter from just below the target (or from where it last rested).
       from = from || { x: Math.min(vw - 24, x + 36), y: Math.min(vh - 12, y + 64) }
-      c.style.transition = 'none'
-      c.style.transform = `translate3d(${from.x}px, ${from.y}px, 0)`
-      void c.offsetWidth
+      this.placeCursor(from.x, from.y)
     }
     const distance = Math.sqrt((x - from.x) * (x - from.x) + (y - from.y) * (y - from.y))
     const ms = reduced ? 0 : Math.round(Math.min(460, Math.max(160, 120 + distance * 0.7)))
 
     const short = name.length > 14 ? `${name.slice(0, 14)}…` : name
     this.cursorTag.textContent = short ? `${VERBS[kind]}「${short}」` : VERBS[kind]
-    c.classList.toggle('flip-x', x > vw - 170)
-    c.classList.toggle('flip-y', y > vh - 70)
+    if (this.cursorLabel) clearTimeout(this.cursorLabel)
+    this.cursorLabel = setTimeout(() => (this.cursorTag.textContent = this.agent), CURSOR_LABEL_MS)
+    this.flipCursor(x, y)
     c.style.transition = `transform ${ms}ms cubic-bezier(.22, .8, .24, 1), opacity .2s ease`
     c.style.transform = `translate3d(${x}px, ${y}px, 0)`
     c.classList.add('on')
-    this.cursorAt = { x, y }
-    if (this.cursorIdle) clearTimeout(this.cursorIdle)
-    this.cursorIdle = setTimeout(() => this.hideCursor(), CURSOR_IDLE_MS)
+    this.saveCursor(x, y)
 
     return new Promise(resolve => {
       setTimeout(() => {
@@ -499,9 +504,50 @@ export class Ui {
     }
   }
 
+  /** Show the resting pointer: where it last was (also on the previous page), else mid-screen. */
+  private showCursor() {
+    if (this.cursor.classList.contains('on')) return
+    let at = this.cursorAt
+    if (!at) {
+      try {
+        const saved = JSON.parse(read('sessionStorage', CURSOR_KEY) || 'null')
+        if (saved && typeof saved.x === 'number' && typeof saved.y === 'number') at = saved
+      } catch (e) {
+        // Ignore.
+      }
+    }
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    at = at
+      ? { x: Math.min(vw - 12, Math.max(12, at.x)), y: Math.min(vh - 12, Math.max(12, at.y)) }
+      : { x: vw * 0.5, y: vh * 0.55 }
+    this.placeCursor(at.x, at.y)
+    this.cursorTag.textContent = this.agent
+    this.cursor.classList.add('on')
+    this.saveCursor(at.x, at.y)
+  }
+
+  private placeCursor(x: number, y: number) {
+    const c = this.cursor
+    c.style.transition = 'none'
+    c.style.transform = `translate3d(${x}px, ${y}px, 0)`
+    this.flipCursor(x, y)
+    void c.offsetWidth
+  }
+
+  private flipCursor(x: number, y: number) {
+    this.cursor.classList.toggle('flip-x', x > window.innerWidth - 170)
+    this.cursor.classList.toggle('flip-y', y > window.innerHeight - 70)
+  }
+
+  private saveCursor(x: number, y: number) {
+    this.cursorAt = { x, y }
+    write('sessionStorage', CURSOR_KEY, JSON.stringify({ x: Math.round(x), y: Math.round(y) }))
+  }
+
   private hideCursor() {
-    if (this.cursorIdle) clearTimeout(this.cursorIdle)
-    this.cursorIdle = undefined
+    if (this.cursorLabel) clearTimeout(this.cursorLabel)
+    this.cursorLabel = undefined
     this.cursor.classList.remove('on')
   }
 
