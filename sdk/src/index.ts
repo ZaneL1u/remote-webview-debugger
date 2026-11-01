@@ -2,6 +2,7 @@
 import './native'
 import {
   callMethod,
+  describeForAgent,
   INTERACTIVE_METHODS,
   levelAllows,
   requiredLevel,
@@ -32,7 +33,7 @@ import {
 import { Approvals } from './approval'
 import { Transport, type LinkState } from './transport'
 import { currentPage, watchPage } from './pageWatch'
-import { Ui, type ControlState } from './ui'
+import { dockIntoEruda, Ui, type ControlState } from './ui'
 import { createLock } from './lock'
 
 // remote-webview-debugger page SDK.
@@ -284,6 +285,7 @@ async function onRpc(s: Session, msg: { id: number; method: string; params?: any
     if (msg.method === 'rwd.click') noteTap(s.identity.pageId)
     const res = await callMethod(msg.method, msg.params, {
       highlight: el => s.ui.highlight(el),
+      pointer: (p, kind, el) => s.ui.pointer(p.x, p.y, kind, describeForAgent(el).name),
       confirm: action => s.approvals.confirm(action),
     })
     reply = { id: msg.id, result: res === undefined ? {} : res }
@@ -467,6 +469,7 @@ export function run(gatewayUrl: string, appKey: string, opts: RunOptions = {}): 
   ui.setLink('connecting', s.deviceCode || undefined)
   ui.setHelp(s.help)
   ui.mount()
+  dockIntoEruda(ui)
   // The agent was in control a moment ago (we navigated): lock right away and
   // let the welcome confirm or release it.
   if (storedControl() === 'agent') {

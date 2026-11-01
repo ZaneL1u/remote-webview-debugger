@@ -44,7 +44,7 @@ test('welcome.config: help button, mask selectors and patterns, confirm selector
 
 test('without config the help button follows run() and nothing extra is masked', async ({ page, gw }) => {
   const s = await openFixture(page, gw)
-  await expect(page.locator('#__rwd .pill')).toContainText('远程调试')
+  await expect(page.locator('#__rwd .pill')).toContainText('Remote Debugger')
   await expect(page.locator('#__rwd [data-action=help]')).toHaveCount(0)
   expect((await status(page)).config).toEqual({ helpButton: false, maskSelectors: [], maskPatterns: [], confirmSelectors: [] })
   const snap = await snapshot(gw, s.pageId!)

@@ -13,7 +13,7 @@ test('comes online: hello, welcome and the device code pill', async ({ page, gw,
   expect(hello.device.app).toEqual({ name: '演示商城', version: '1.0.0' })
   expect(['ios', 'android']).toContain(hello.device.platform)
   expect(s.deviceCode).toMatch(/^[2-9A-Z]{4}-[2-9A-Z]{4}$/)
-  await expect(page.locator('#__rwd .pill')).toContainText(`远程调试${s.deviceCode}`)
+  await expect(page.locator('#__rwd .pill')).toContainText(`Remote Debugger${s.deviceCode}`)
   await expect(page.locator('#__rwd')).toHaveClass('__chobitsu-hide__')
   await expect(page.locator('#__rwd')).toHaveAttribute('aria-hidden', 'true')
   // run() again is harmless and resolves with the same code.
@@ -33,7 +33,7 @@ test('snapshot: Playwright AI YAML with refs, without our UI', async ({ page, gw
   expect(res.snapshot).toContain('paragraph [ref=')
   expect(refOf(res.snapshot, 'link', '无线降噪耳机 Pro')).toMatch(/^e\d+$/)
   expect(res.snapshot).toContain('heading "演示商城" [level=1]')
-  expect(res.snapshot).not.toContain('远程调试')
+  expect(res.snapshot).not.toContain('Remote Debugger')
   expect(res.snapshot).not.toContain(s.deviceCode)
   // Stale refs are rejected.
   const stale = await gw.rpc(s.pageId!, 'rwd.click', { ref: 'e99999' })

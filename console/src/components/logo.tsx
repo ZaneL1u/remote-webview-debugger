@@ -3,8 +3,8 @@ import { useId } from 'react'
 import { cn } from '@/lib/utils'
 
 export const BRAND = {
-  name: 'Remote WebView Debugger',
-  short: 'RWD',
+  name: 'Remote Debugger',
+  short: 'RD',
   tagline: '让 AI 远程调试 App 里的每一个 WebView',
 } as const
 

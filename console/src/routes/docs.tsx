@@ -438,7 +438,7 @@ function Overview() {
         <div className="flex flex-col items-stretch gap-2 md:flex-row md:items-center">
           <Node icon={<SmartphoneIcon />} title="设备" sub="App WebView / H5 页面 + SDK" />
           <Link2 label="WSS" />
-          <Node icon={<ServerIcon />} title="RWD 网关" sub="在线、审批、权限、审计" className="border-brand/40 ring-2 ring-brand/10" />
+          <Node icon={<ServerIcon />} title="Remote Debugger 网关" sub="在线、审批、权限、审计" className="border-brand/40 ring-2 ring-brand/10" />
           <Link2 label="MCP" />
           <Node icon={<BrainCircuitIcon />} title="AI agent" sub="Claude Code、Cursor 等" />
         </div>
@@ -466,7 +466,7 @@ function Concepts() {
       <DocTable
         head={['名称', '是什么', '格式 / 例子']}
         rows={[
-          ['网关', '部署在你服务器上的 RWD 服务，所有地址都在它的 /v1 下', <C key="g">https://host/v1</C>],
+          ['网关', '部署在你服务器上的 Remote Debugger 服务，所有地址都在它的 /v1 下', <C key="g">https://host/v1</C>],
           ['项目', '一个 App 或站点。拥有自己的接入 Key、API Key、设备和策略', '商城 App'],
           ['接入 Key（App Key）', '写在页面里，让设备上线。公开的，不能控制设备', <C key="pk">rwd_pk_ + 24 位</C>],
           [
@@ -500,7 +500,7 @@ function Quickstart({ ctx }: { ctx: DocCtx }) {
         </Step>
         <Step title="打开页面，确认设备上线">
           <P>
-            页面右下角出现设备码胶囊，控制台 <Link to="/" className="text-brand hover:underline">设备</Link> 页能搜到它。点进设备，用「测试连接」确认网关能拿到页面快照。
+            页面右下角出现半透明的设备码胶囊（页面装了 eruda 时收进 eruda 的「远程调试」tab），控制台 <Link to="/" className="text-brand hover:underline">设备</Link> 页能搜到它。点进设备，用「测试连接」确认网关能拿到页面快照。
           </P>
         </Step>
         <Step title="创建 API Key">
@@ -872,7 +872,7 @@ function ApprovalSection() {
         </Step>
         <Step title="AI 查看中 → AI 操作中">
           <P>
-            批准后胶囊显示「AI 正在查看」。agent 第一次点击、输入等交互时进入「AI 操作中」：页面盖上透明遮罩并有蓝色呼吸光圈，用户的输入被拦住，只能点「接管」或「结束」。agent 2 分钟没动作会回到「仅查看」（项目可调）；一次接入最长 60 分钟（项目可调）。
+            批准后胶囊显示「AI 正在查看」。agent 第一次点击、输入等交互时进入「AI 操作中」：页面边缘亮起大范围的蓝色呼吸光晕，并盖上透明遮罩，用户的输入被拦住，只能点「接管」或「结束」。每次操作前，屏幕上会出现 AI 的光标：平滑移到目标、标出动作（如「点击『提交订单』」），点按时有涟漪。agent 2 分钟没动作会回到「仅查看」（项目可调）；一次接入最长 60 分钟（项目可调）。
           </P>
         </Step>
         <Step title={<span className="inline-flex items-center gap-1.5"><HandIcon className="size-4 text-warning" />用户接管与交还</span>}>

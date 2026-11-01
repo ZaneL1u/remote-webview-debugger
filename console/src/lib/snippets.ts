@@ -181,7 +181,7 @@ export function h5FullSnippet(gateway: string, appKey: string) {
     // 以下只在 App 原生注入时使用，见「App 原生接入」
     // deviceId, nativeKey, deviceToken, nativeApproval
   }).then(({ deviceCode, status }) => {
-    console.log("RWD 设备码", deviceCode, status) // 例如 GSJH-EV2J online
+    console.log("Remote Debugger 设备码", deviceCode, status) // 例如 GSJH-EV2J online
   })
 </script>`
 }

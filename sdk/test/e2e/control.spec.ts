@@ -84,7 +84,7 @@ test('takeover, handback and end send control messages', async ({ page, gw }) =>
   await page.locator('#__rwd [data-action=end]').tap()
   await gw.waitFor(() => gw.messages('control', pageId).length === 3, 5000, 'end')
   expect(gw.messages('control', pageId)[2]).toEqual({ t: 'control', action: 'end' })
-  await expect(pill).toContainText(`远程调试${s.deviceCode}`)
+  await expect(pill).toContainText(`Remote Debugger${s.deviceCode}`)
   await expect(page.locator('#__rwd .overlay')).toBeHidden()
 })
 
@@ -125,7 +125,7 @@ test('pill can be dragged and snaps to the nearest edge', async ({ page, gw, bro
   // Drag to the left half with real pointer events.
   await page.mouse.move(box.x + 10, box.y + box.height / 2)
   await page.mouse.down()
-  await page.mouse.move(80, 200, { steps: 8 })
+  await page.mouse.move(40, 200, { steps: 8 })
   await page.mouse.up()
   await expect.poll(async () => (await pill.boundingBox())!.x).toBe(8)
   const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('rwd:pill')!))
