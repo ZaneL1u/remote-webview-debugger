@@ -1,32 +1,44 @@
 import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useSyncExternalStore } from 'react'
 
-import type { Device, DeviceDetail, DeviceStatusFilter, Integration, TimelineEvent } from './types'
+import type { Device, DeviceDetail, DeviceListPage, DeviceStatusFilter, Integration, TimelineEvent } from './types'
 
-// Live updates over SSE (docs/protocol.md section 10.6). One EventSource per project, shared by every
-// mounted subscriber, writing straight into the React Query caches. While it is down the device
-// queries fall back to polling (see `live` in queries.ts).
+// Live updates over SSE (docs/protocol.md sections 10.6 and 10.7). The console opens ONE org-wide
+// EventSource (`GET /stream` without `project`) for the whole signed-in session and writes every event
+// straight into the React Query caches: the cross-project device list, per-project device lists, device
+// details and the integration checklist. While it is down those queries fall back to polling (`live` in
+// queries.ts).
 
 export type StreamStatus = 'connecting' | 'live' | 'down'
+
+export type StreamState = {
+  status: StreamStatus
+  /** When the current status began (ms). */
+  since: number
+  /** Last message of any kind from the gateway, including pings. */
+  lastEventAt: number | null
+}
 
 const SILENCE_MS = 60_000 // the gateway pings every 25 seconds
 const RETRY_MIN_MS = 2_000
 const RETRY_MAX_MS = 30_000
-const LINGER_MS = 5_000 // keep the connection across project -> device navigation
+const LINGER_MS = 5_000 // keep the connection across route changes
+const LIST_REFETCH_MS = 1_500 // at most one device-list refetch per this interval
+const JUST_NOW_MS = 15_000
 
-class ProjectStream {
-  status: StreamStatus = 'connecting'
+class OrgStream {
+  state: StreamState = { status: 'connecting', since: Date.now(), lastEventAt: null }
   private listeners = new Set<() => void>()
   private source: EventSource | null = null
   private retryMs = RETRY_MIN_MS
   private retryTimer: ReturnType<typeof setTimeout> | undefined
   private silenceTimer: ReturnType<typeof setTimeout> | undefined
   private lingerTimer: ReturnType<typeof setTimeout> | undefined
+  private listTimer: ReturnType<typeof setTimeout> | undefined
+  /** Last known online flag per device, to tell membership changes from in-place updates. */
+  private online = new Map<string, boolean>()
 
-  constructor(
-    private readonly projectId: string,
-    private readonly queryClient: QueryClient,
-  ) {}
+  constructor(private readonly queryClient: QueryClient) {}
 
   subscribe(listener: () => void) {
     clearTimeout(this.lingerTimer)
@@ -39,32 +51,37 @@ class ProjectStream {
   }
 
   private setStatus(status: StreamStatus) {
-    if (status === this.status) return
-    this.status = status
+    if (status === this.state.status) return
+    this.state = { ...this.state, status, since: Date.now() }
+    this.emit()
+  }
+
+  private emit() {
     this.listeners.forEach((l) => l())
   }
 
   private connect() {
     this.retryTimer = undefined
     if (typeof EventSource === 'undefined') return this.setStatus('down')
-    const source = new EventSource(`/v1/api/stream?project=${encodeURIComponent(this.projectId)}`, {
-      withCredentials: true,
-    })
+    const source = new EventSource('/v1/api/stream', { withCredentials: true })
     this.source = source
     source.addEventListener('open', () => {
       this.retryMs = RETRY_MIN_MS
       this.alive()
       this.setStatus('live')
       // Catch up on whatever changed while there was no stream (including before the first connect).
-      void this.queryClient.invalidateQueries({ queryKey: ['projects', this.projectId, 'devices'] })
-      void this.queryClient.invalidateQueries({ queryKey: ['projects', this.projectId, 'integration'] })
-      void this.queryClient.invalidateQueries({ queryKey: ['devices'] })
+      const qc = this.queryClient
+      void qc.invalidateQueries({ queryKey: ['device-list'] })
+      void qc.invalidateQueries({ queryKey: ['devices'] })
+      void qc.invalidateQueries({
+        predicate: (q) => q.queryKey[0] === 'projects' && (q.queryKey[2] === 'devices' || q.queryKey[2] === 'integration'),
+      })
     })
     source.addEventListener('ping', () => this.alive())
     source.addEventListener('device', (e) => {
       this.alive()
       const device = parse<Device>(e)
-      if (device) applyDevice(this.queryClient, this.projectId, device)
+      if (device?.id) this.applyDevice(device)
     })
     source.addEventListener('timeline', (e) => {
       this.alive()
@@ -79,6 +96,8 @@ class ProjectStream {
   }
 
   private alive() {
+    this.state = { ...this.state, lastEventAt: Date.now() }
+    this.emit()
     clearTimeout(this.silenceTimer)
     this.silenceTimer = setTimeout(() => {
       this.setStatus('down')
@@ -101,9 +120,44 @@ class ProjectStream {
   private close() {
     this.teardown()
     clearTimeout(this.retryTimer)
+    clearTimeout(this.listTimer)
     this.retryTimer = undefined
+    this.listTimer = undefined
     this.retryMs = RETRY_MIN_MS
-    this.status = 'connecting'
+    this.online.clear()
+    this.state = { status: 'connecting', since: Date.now(), lastEventAt: null }
+  }
+
+  private applyDevice(device: Device) {
+    const qc = this.queryClient
+    applyProjectDevice(qc, device)
+
+    // Cross-project list: patch rows in place; refetch (throttled) when the set of rows may change.
+    let known = this.online.get(device.id)
+    for (const [key, page] of qc.getQueriesData<DeviceListPage>({ queryKey: ['device-list'] })) {
+      if (!page) continue
+      const i = page.devices.findIndex((d) => d.id === device.id)
+      if (i < 0) continue
+      const old = page.devices[i]
+      known ??= old.online
+      const devices = page.devices.slice()
+      devices[i] = { ...old, ...device, projectName: device.projectName ?? old.projectName }
+      qc.setQueryData<DeviceListPage>(key, { ...page, devices })
+    }
+    this.online.set(device.id, device.online)
+    const membership =
+      known === undefined
+        ? !device.online || Date.now() - (device.onlineSince ?? device.firstSeenAt ?? 0) < JUST_NOW_MS
+        : known !== device.online
+    if (membership) this.refetchListSoon()
+  }
+
+  private refetchListSoon() {
+    if (this.listTimer !== undefined) return
+    this.listTimer = setTimeout(() => {
+      this.listTimer = undefined
+      void this.queryClient.invalidateQueries({ queryKey: ['device-list'] })
+    }, LIST_REFETCH_MS)
   }
 }
 
@@ -119,7 +173,8 @@ function matches(status: DeviceStatusFilter, d: Device) {
   return status === 'all' || (status === 'online' ? d.online : d.help)
 }
 
-function applyDevice(queryClient: QueryClient, projectId: string, device: Device) {
+function applyProjectDevice(queryClient: QueryClient, device: Device) {
+  const projectId = device.projectId
   for (const [key, list] of queryClient.getQueriesData<Device[]>({ queryKey: ['projects', projectId, 'devices'] })) {
     if (!list) continue
     const status = key[3] as DeviceStatusFilter
@@ -160,19 +215,36 @@ function applyTimeline(queryClient: QueryClient, deviceId: string, event: Timeli
   })
 }
 
-const streams = new Map<string, ProjectStream>()
+const streams = new WeakMap<QueryClient, OrgStream>()
 
-/** Connects (or joins) the project's SSE stream while the calling component is mounted. */
-export function useProjectStream(projectId: string): StreamStatus {
+function useStream() {
   const queryClient = useQueryClient()
-  const get = useCallback(() => {
-    let stream = streams.get(projectId)
-    if (!stream) {
-      stream = new ProjectStream(projectId, queryClient)
-      streams.set(projectId, stream)
-    }
-    return stream
-  }, [projectId, queryClient])
-  const subscribe = useCallback((listener: () => void) => get().subscribe(listener), [get])
-  return useSyncExternalStore(subscribe, () => get().status)
+  let stream = streams.get(queryClient)
+  if (!stream) {
+    stream = new OrgStream(queryClient)
+    streams.set(queryClient, stream)
+  }
+  return stream
+}
+
+/** Joins the org-wide SSE stream while the calling component is mounted and returns its state. */
+export function useStreamState(): StreamState {
+  const stream = useStream()
+  const subscribe = useCallback((listener: () => void) => stream.subscribe(listener), [stream])
+  return useSyncExternalStore(subscribe, () => stream.state)
+}
+
+/** Joins the org-wide SSE stream; returns only its status (re-renders only when the status changes). */
+export function useOrgStream(): StreamStatus {
+  const stream = useStream()
+  const subscribe = useCallback((listener: () => void) => stream.subscribe(listener), [stream])
+  return useSyncExternalStore(subscribe, () => stream.state.status)
+}
+
+/**
+ * Kept for the project pages: every project is served by the same org-wide stream, so the id is not
+ * needed (the device events carry their projectId).
+ */
+export function useProjectStream(_projectId: string): StreamStatus {
+  return useOrgStream()
 }

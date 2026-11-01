@@ -5,7 +5,17 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <title>RWD 控制台</title>
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fbfbfd" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1017" />
+    <meta name="description" content="Remote WebView Debugger 控制台：让 AI 远程调试 App 里的每一个 WebView。" />
+    <title>Remote WebView Debugger</title>
+    <script>
+      // Apply the saved theme before the first paint (lib/theme.ts owns the key).
+      try {
+        var t = localStorage.getItem('rwd:theme')
+        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

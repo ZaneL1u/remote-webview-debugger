@@ -30,8 +30,8 @@ export function ProjectsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">项目</h1>
-          <p className="text-sm text-muted-foreground">每个项目对应一个 App 或站点，拥有独立的接入 Key、API Key 和设备。</p>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">项目</h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">每个项目对应一个 App 或站点，拥有独立的接入 Key、API Key、接入策略和邀请。设备在「设备」页统一查看。</p>
         </div>
         {manage && (
           <Button onClick={() => setOpen(true)}>

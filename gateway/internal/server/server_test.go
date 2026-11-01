@@ -690,3 +690,30 @@ func TestOriginMatches(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceListAndStatus(t *testing.T) {
+	f := setup(t, "")
+	f.page(pageOpts{device: "dev-old", pageID: "a"})
+	time.Sleep(5 * time.Millisecond)
+	f.page(pageOpts{device: "dev-new", pageID: "b"})
+	c := f.login("owner@test", "password1")
+
+	code, body := c.do("GET", "/devices?pageSize=1", nil)
+	if code != 200 || body["total"].(float64) != 2 || len(body["devices"].([]any)) != 1 {
+		t.Fatalf("devices: %d %v", code, body)
+	}
+	first := body["devices"].([]any)[0].(map[string]any)
+	if first["id"] != "dev-new" || first["projectName"] != "demo" || first["onlineSince"] == nil {
+		t.Fatalf("newest connection first, with project name: %v", first)
+	}
+	if code, body = c.do("GET", "/devices?q=DEV-OLD", nil); code != 200 || body["total"].(float64) != 1 {
+		t.Fatalf("search: %v", body)
+	}
+	if code, body = c.do("GET", "/devices?status=all&q=dev-&page=2&pageSize=1", nil); code != 200 || body["total"].(float64) != 2 || len(body["devices"].([]any)) != 1 {
+		t.Fatalf("all, paged: %v", body)
+	}
+	code, st := c.do("GET", "/status", nil)
+	if code != 200 || st["onlineDevices"].(float64) != 2 || st["totalDevices"].(float64) != 2 || st["db"] == nil {
+		t.Fatalf("status: %v", st)
+	}
+}

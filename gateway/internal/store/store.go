@@ -716,3 +716,55 @@ func (s *Store) DeviceStats(ctx context.Context, projectID string) (total int, f
 	}
 	return
 }
+
+// DeviceQuery searches devices across projects (console device list).
+type DeviceQuery struct {
+	ProjectID string // "" for every project
+	Q         string // matched against device id, code, user id and user agent
+	Offset    int
+	Limit     int
+}
+
+// SearchDevices returns one page of devices, newest first, and the total.
+func (s *Store) SearchDevices(ctx context.Context, q DeviceQuery) ([]*Device, int, error) {
+	where, args := []string{"1 = 1"}, []any{}
+	if q.ProjectID != "" {
+		where, args = append(where, "project_id = ?"), append(args, q.ProjectID)
+	}
+	if term := strings.ToLower(strings.TrimSpace(q.Q)); term != "" {
+		like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(term) + "%"
+		compact := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`, "-", "").Replace(term) + "%"
+		where = append(where, `(LOWER(device_id) LIKE ? ESCAPE '\' OR LOWER(REPLACE(code, '-', '')) LIKE ? ESCAPE '\' OR LOWER(user_id) LIKE ? ESCAPE '\' OR LOWER(ua) LIKE ? ESCAPE '\')`)
+		args = append(args, like, compact, like, like)
+	}
+	cond := strings.Join(where, " AND ")
+	var total int
+	if err := s.row(ctx, `SELECT COUNT(*) FROM devices WHERE `+cond, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if q.Limit <= 0 || q.Limit > 200 {
+		q.Limit = 20
+	}
+	rows, err := s.query(ctx, `SELECT `+deviceCols+` FROM devices WHERE `+cond+` ORDER BY first_seen DESC, device_id LIMIT ? OFFSET ?`,
+		append(args, q.Limit, max(0, q.Offset))...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []*Device{}
+	for rows.Next() {
+		d, err := scanDevice(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, d)
+	}
+	return out, total, rows.Err()
+}
+
+// CountDevices counts every known device.
+func (s *Store) CountDevices(ctx context.Context) (int, error) {
+	var n int
+	err := s.row(ctx, `SELECT COUNT(*) FROM devices`).Scan(&n)
+	return n, err
+}

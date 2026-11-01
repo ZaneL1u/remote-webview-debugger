@@ -3,7 +3,7 @@ import { getRouteApi, useNavigate } from '@tanstack/react-router'
 import { LoaderCircleIcon, LockKeyholeIcon, MailIcon } from 'lucide-react'
 import { useState } from 'react'
 
-import { Logo } from '@/components/logo'
+import { AuthLayout } from '@/components/auth-layout'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -43,15 +43,7 @@ export function LoginPage() {
   })
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-muted/40 px-4 py-10">
-      <div className="w-full max-w-sm space-y-6">
-        <div className="flex flex-col items-center gap-3 text-center">
-          <Logo className="size-10" />
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight">Remote WebView Debugger</h1>
-            <p className="text-sm text-muted-foreground">让 AI agent 远程调试 App 内的 WebView</p>
-          </div>
-        </div>
+    <AuthLayout subtitle="登录控制台">
         <Card>
           <CardHeader>
             <CardTitle>登录</CardTitle>
@@ -112,7 +104,6 @@ export function LoginPage() {
             </form>
           </CardContent>
         </Card>
-      </div>
-    </div>
+    </AuthLayout>
   )
 }

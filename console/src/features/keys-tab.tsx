@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { BanIcon, KeyRoundIcon, LoaderCircleIcon, NetworkIcon, PlusIcon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -266,17 +267,17 @@ function McpCommands({ gateway, apiKey }: { gateway: string; apiKey: string }) {
       </TabsList>
       <TabsContent value="hosted" className="space-y-2">
         <p className="text-xs text-muted-foreground">Claude Code 直接连接网关的托管 MCP（Streamable HTTP）：</p>
-        <CodeBlock code={hostedMcpCommand(gateway, apiKey)} wrap />
+        <CodeBlock lang="bash" code={hostedMcpCommand(gateway, apiKey)} wrap />
       </TabsContent>
       <TabsContent value="local" className="space-y-2">
         <p className="text-xs text-muted-foreground">
           需要本机安装 <code className="font-mono">rwd</code> 命令，它把 stdio 转发到托管的 /mcp：
         </p>
-        <CodeBlock code={localMcpCommand(gateway, apiKey)} wrap />
+        <CodeBlock lang="bash" code={localMcpCommand(gateway, apiKey)} wrap />
       </TabsContent>
       <TabsContent value="json" className="space-y-2">
         <p className="text-xs text-muted-foreground">适用于支持 mcpServers 配置文件的其他客户端：</p>
-        <CodeBlock code={mcpJsonConfig(gateway, apiKey)} />
+        <CodeBlock lang="json" code={mcpJsonConfig(gateway, apiKey)} />
       </TabsContent>
     </Tabs>
   )
@@ -511,7 +512,11 @@ function McpGuideCard({ gateway }: { gateway?: string }) {
         <CardTitle>在 agent 中使用</CardTitle>
         <CardDescription>
           把下面的命令里的 <span className="font-mono">{KEY_PLACEHOLDER}</span> 换成你的 API Key。每个 MCP 会话只能看到该 Key
-          所属项目的设备。
+          所属项目的设备。完整的工具列表、权限级别和审批流程见{' '}
+          <Link to="/docs" hash="mcp" className="text-brand hover:underline">
+            接入说明
+          </Link>
+          。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -529,7 +534,7 @@ function McpGuideCard({ gateway }: { gateway?: string }) {
         </div>
         <div className="rounded-lg bg-muted/50 p-3 text-sm">
           <p className="font-medium">试试这样对 agent 说</p>
-          <p className="mt-1 text-muted-foreground">「连接设备 K7Q2-9M4X，看看用户点「提交订单」为什么没反应。」</p>
+          <p className="mt-1 text-muted-foreground">「列出在线设备，连上 GSJH-EV2J，看看结算页为什么合计显示 --」</p>
         </div>
       </CardContent>
     </Card>

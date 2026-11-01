@@ -383,6 +383,9 @@ func (h *Hub) attach(ctx context.Context, projectID string, hello *Hello, c *Con
 		d.addEvent("", "help", "用户请求协助")
 	}
 
+	if !d.online() {
+		d.onlineSince = now
+	}
 	if p != nil {
 		if p.grace != nil {
 			p.grace.Stop()

@@ -164,7 +164,13 @@ function SnippetCard({
     <Card>
       <CardHeader>
         <CardTitle>接入代码</CardTitle>
-        <CardDescription>已经填好当前项目的网关地址和接入 Key，复制即可使用。</CardDescription>
+        <CardDescription>
+          已经填好当前项目的网关地址和接入 Key，复制即可使用。原生审批、截图桥、设备令牌等完整做法见{' '}
+          <Link to="/docs" hash="native" className="text-brand hover:underline">
+            接入说明
+          </Link>
+          。
+        </CardDescription>
       </CardHeader>
       <CardContent>
         {gateway ? (
@@ -196,6 +202,7 @@ function SnippetCard({
                 在页面 <code className="font-mono text-xs">&lt;head&gt;</code> 里尽早加入：
               </p>
               <CodeBlock
+                lang="html"
                 code={
                   pinned && config?.sdkVersion && config.sdkIntegrity
                     ? h5PinnedSnippet(gateway, appKey, config.sdkVersion, config.sdkIntegrity)
@@ -207,14 +214,14 @@ function SnippetCard({
               <p className="text-sm text-muted-foreground">
                 不改 H5 代码，由 App 用 <code className="font-mono text-xs">WKUserScript</code> 在 documentStart 注入：
               </p>
-              <CodeBlock code={iosSnippet(gateway, appKey)} maxHeight="26rem" />
+              <CodeBlock lang="swift" code={iosSnippet(gateway, appKey)} maxHeight="26rem" />
             </TabsContent>
             <TabsContent value="android" className="space-y-2">
               <p className="text-sm text-muted-foreground">
                 不改 H5 代码，由 App 用 <code className="font-mono text-xs">WebViewCompat.addDocumentStartJavaScript</code>{' '}
                 注入：
               </p>
-              <CodeBlock code={androidSnippet(gateway, appKey, origins)} maxHeight="26rem" />
+              <CodeBlock lang="kotlin" code={androidSnippet(gateway, appKey, origins)} maxHeight="26rem" />
             </TabsContent>
           </Tabs>
         ) : (
@@ -439,8 +446,9 @@ function VerifyCard({
                     )}
                   </dl>
                   <Link
-                    to="/projects/$projectId/devices/$deviceId"
-                    params={{ projectId: project.id, deviceId: device.id }}
+                    to="/devices/$deviceId"
+                    params={{ deviceId: device.id }}
+                    search={{ from: project.id }}
                     className="inline-flex items-center gap-0.5 text-xs text-brand hover:underline"
                   >
                     查看设备详情
@@ -512,7 +520,13 @@ function TroubleshootCard() {
           <ShieldAlertIcon className="size-4 text-muted-foreground" />
           设备没上线？
         </CardTitle>
-        <CardDescription>按下面的顺序排查最常见的原因。</CardDescription>
+        <CardDescription>
+          按下面的顺序排查最常见的原因，更多见{' '}
+          <Link to="/docs" hash="troubleshoot" className="text-brand hover:underline">
+            排障指南
+          </Link>
+          。
+        </CardDescription>
       </CardHeader>
       <CardContent>
         <ul className="divide-y">

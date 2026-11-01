@@ -87,6 +87,62 @@ export type Device = {
   pending?: PendingApproval | null
   /** The device came online through a device invite link. */
   invited?: boolean
+  /** While online: when this connection began (section 10.7). */
+  onlineSince?: number
+  /** Parsed from the user agent by the gateway (section 10.7). */
+  system?: DeviceSystem
+  /** Only on GET /devices (the cross-project list). */
+  projectName?: string
+}
+
+export type DeviceSystem = {
+  /** iOS | iPadOS | Android | HarmonyOS | macOS | Windows | Linux | "" */
+  os: string
+  osVersion: string
+  model: string
+  /** WebView | Safari 18.0 | Chrome 131 | 微信 8.0.50 | … */
+  browser: string
+  /** e.g. "iOS 18.0 · iPhone · WebView" */
+  label: string
+}
+
+export type DeviceListStatus = 'online' | 'all'
+
+export type DeviceListParams = {
+  status: DeviceListStatus
+  q: string
+  project: string
+  page: number
+  pageSize: number
+}
+
+export type DeviceListPage = { devices: Device[]; total: number; page: number; pageSize: number }
+
+/** GET /status (section 10.7), plus what the console measured itself. */
+export type GatewayStatus = {
+  ok: boolean
+  version: string
+  db: string
+  gatewayUrl: string
+  sdkVersion?: string
+  startedAt: number
+  uptimeSec: number
+  serverTime: number
+  onlineDevices: number
+  totalDevices: number
+  connectedPages: number
+  attachedAgents: number
+  /** Online devices asking for help, and attach requests waiting on a user (gateway >= phase 2.1). */
+  helpDevices?: number
+  pendingApprovals?: number
+  wsConnections: number
+  projects: number
+}
+
+export type MeasuredStatus = GatewayStatus & {
+  /** Round trip of the status request, measured in the browser. */
+  rttMs: number
+  checkedAt: number
 }
 
 export type PendingApproval = { kind: string; agent: string | { name: string; keyHint?: string }; levels: Level[]; expiresAt: number }

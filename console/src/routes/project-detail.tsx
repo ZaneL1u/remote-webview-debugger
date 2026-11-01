@@ -65,7 +65,7 @@ export function ProjectDetailPage() {
           icon={<FolderXIcon />}
           title="项目不存在"
           description="这个项目可能已被删除。"
-          action={<Button render={<Link to="/" />} variant="outline">返回项目列表</Button>}
+          action={<Button nativeButton={false} render={<Link to="/projects" />} variant="outline">返回项目列表</Button>}
         />
       </Card>
     )
@@ -74,12 +74,12 @@ export function ProjectDetailPage() {
   return (
     <div className="space-y-5">
       <div className="space-y-2">
-        <Link to="/" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+        <Link to="/projects" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
           <ChevronLeftIcon className="size-4" />
           项目
         </Link>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h1 className="text-2xl font-semibold tracking-tight">{project.name}</h1>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">{project.name}</h1>
           {project.disabled && <Badge variant="destructive">已停用</Badge>}
           <span className="flex items-center gap-2 text-sm text-muted-foreground">
             <OnlineDot online={project.onlineDevices > 0} />

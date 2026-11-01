@@ -93,3 +93,20 @@ export function untilTime(ms: number, now = Date.now()): string {
   if (h < 48) return `${h} 小时后`
   return `${Math.round(h / 24)} 天后`
 }
+
+/** "3 天 4 小时" / "5 小时 12 分" / "8 分钟" / "40 秒". */
+export function formatDuration(sec: number): string {
+  const s = Math.max(0, Math.floor(sec))
+  if (s < 60) return `${s} 秒`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m} 分钟`
+  const h = Math.floor(m / 60)
+  if (h < 24) return m % 60 ? `${h} 小时 ${m % 60} 分` : `${h} 小时`
+  const d = Math.floor(h / 24)
+  return h % 24 ? `${d} 天 ${h % 24} 小时` : `${d} 天`
+}
+
+/** Compact count, e.g. 1234 → "1,234". */
+export function formatCount(n: number | null | undefined): string {
+  return n === null || n === undefined ? '—' : n.toLocaleString('zh-CN')
+}

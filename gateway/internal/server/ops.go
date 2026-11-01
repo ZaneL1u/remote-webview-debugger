@@ -94,10 +94,12 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 // --- live updates (SSE) ---
 
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
-	projectID := r.URL.Query().Get("project")
-	if _, err := s.store.Project(r.Context(), projectID); err != nil {
-		storeErr(w, err)
-		return
+	projectID := r.URL.Query().Get("project") // "" streams every project
+	if projectID != "" {
+		if _, err := s.store.Project(r.Context(), projectID); err != nil {
+			storeErr(w, err)
+			return
+		}
 	}
 	fl, ok := w.(http.Flusher)
 	if !ok {

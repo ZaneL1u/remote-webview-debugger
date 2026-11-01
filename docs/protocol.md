@@ -424,6 +424,16 @@ event: ping          data: {}                  每 25 秒
 
 控制台用它替代 2 秒轮询；断线时退回轮询。
 
+### 10.7 全部设备与网关状态（以设备为中心）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/devices?status=online\|all&q=&project=&page=1&pageSize=20` | 跨项目的设备列表。`online`（默认）按**本次上线时间**倒序，`all` 按首次接入时间倒序。`q` 匹配设备 ID、设备码（忽略 `-`）、userId、UA、系统、项目名。返回 `{devices: Device[], total, page, pageSize}`，`pageSize` 最大 100 |
+| GET | `/status` | `{ok, version, db, gatewayUrl, sdkVersion, startedAt, uptimeSec, serverTime, onlineDevices, totalDevices, connectedPages, attachedAgents, wsConnections, projects}`，控制台的连通状态 |
+| GET | `/stream`（不带 `project`） | 全部项目的 SSE，事件同 §10.6 |
+
+`Device` 增加：`onlineSince?: number`（在线时，本次上线时间）、`projectName?: string`（仅 `/devices`）、`system: {os, osVersion, model, browser, label}`（由 UA 解析，例如 `label: "iOS 18.0 · iPhone · WebView"`、`"Android 14 · SM-S918B · WebView"`、`"iOS 18.1 · iPhone · 微信 8.0.50"`）。
+
 ## 11. MCP 新增与变更
 
 - `connect_device` 增加参数 `level?: Level`（默认 interact）。审批模式下会**等待用户在设备上确认**（最长 35 秒），结果里说明批准的级别；被拒绝或超时返回错误。

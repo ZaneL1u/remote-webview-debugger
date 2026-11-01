@@ -142,15 +142,16 @@ function DeviceTable({ devices, projectId }: { devices: Device[]; projectId: str
               key={d.id}
               className={cn('cursor-pointer', d.help && 'bg-destructive-soft/60 hover:bg-destructive-soft')}
               onClick={() =>
-                void navigate({ to: '/projects/$projectId/devices/$deviceId', params: { projectId, deviceId: d.id } })
+                void navigate({ to: '/devices/$deviceId', params: { deviceId: d.id }, search: { from: projectId } })
               }
             >
               <TableCell className={cn('pl-4', d.help && 'shadow-[inset_3px_0_0_var(--destructive)]')}>
                 <div className="flex items-center gap-2">
                   <OnlineDot online={d.online} />
                   <Link
-                    to="/projects/$projectId/devices/$deviceId"
-                    params={{ projectId, deviceId: d.id }}
+                    to="/devices/$deviceId"
+                    params={{ deviceId: d.id }}
+                    search={{ from: projectId }}
                     className="font-mono font-medium tracking-wide hover:underline"
                     onClick={(e) => e.stopPropagation()}
                   >
@@ -192,8 +193,9 @@ function DeviceCards({ devices, projectId }: { devices: Device[]; projectId: str
       {devices.map((d) => (
         <li key={d.id}>
           <Link
-            to="/projects/$projectId/devices/$deviceId"
-            params={{ projectId, deviceId: d.id }}
+            to="/devices/$deviceId"
+            params={{ deviceId: d.id }}
+            search={{ from: projectId }}
             className={cn(
               'flex items-center gap-3 px-4 py-3 active:bg-muted/60',
               d.help && 'bg-destructive-soft/60 shadow-[inset_3px_0_0_var(--destructive)]',

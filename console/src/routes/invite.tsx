@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 
 import { EmptyState } from '@/components/empty-state'
-import { Logo } from '@/components/logo'
+import { AuthLayout } from '@/components/auth-layout'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -27,15 +27,7 @@ export function AcceptInvitePage() {
   })
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-muted/40 px-4 py-10">
-      <div className="w-full max-w-sm space-y-6">
-        <div className="flex flex-col items-center gap-3 text-center">
-          <Logo className="size-10" />
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight">Remote WebView Debugger</h1>
-            <p className="text-sm text-muted-foreground">接受邀请，加入控制台</p>
-          </div>
-        </div>
+    <AuthLayout subtitle="接受邀请，加入控制台">
         <Card>
           {invite.isPending ? (
             <CardContent className="space-y-4">
@@ -63,8 +55,7 @@ export function AcceptInvitePage() {
             <AcceptForm token={token} email={invite.data.email} defaultName={invite.data.name} />
           )}
         </Card>
-      </div>
-    </div>
+    </AuthLayout>
   )
 }
 

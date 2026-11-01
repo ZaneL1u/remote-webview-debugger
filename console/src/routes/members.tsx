@@ -55,8 +55,8 @@ export function MembersPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">成员</h1>
-          <p className="text-sm text-muted-foreground">可以登录控制台的同事。角色决定能看到和修改什么。</p>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-[1.75rem]">成员</h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">可以登录控制台的同事。角色决定能看到和修改什么。</p>
         </div>
         {manage && (
           <Button onClick={() => setInviteOpen(true)}>

@@ -8,8 +8,9 @@ type Update struct {
 	Event    *Event      `json:"event,omitempty"`
 }
 
-// Subscribe returns a channel of updates for a project. Slow subscribers miss
-// updates rather than block the hub; the console re-fetches on reconnect.
+// Subscribe returns a channel of updates for a project ("" for every
+// project). Slow subscribers miss updates rather than block the hub; the
+// console re-fetches on reconnect.
 func (h *Hub) Subscribe(projectID string) (<-chan Update, func()) {
 	ch := make(chan Update, 64)
 	h.mu.Lock()
@@ -27,10 +28,12 @@ func (h *Hub) Subscribe(projectID string) (<-chan Update, func()) {
 
 // publish is called with h.mu held.
 func (h *Hub) publish(projectID string, u Update) {
-	for ch := range h.subs[projectID] {
-		select {
-		case ch <- u:
-		default:
+	for _, key := range []string{projectID, ""} {
+		for ch := range h.subs[key] {
+			select {
+			case ch <- u:
+			default:
+			}
 		}
 	}
 }

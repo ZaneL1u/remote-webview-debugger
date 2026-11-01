@@ -90,6 +90,7 @@ type Device struct {
 	lastInteract time.Time
 	polledAt     time.Time
 	pollConnect  bool
+	onlineSince  time.Time // when the device last came online
 
 	pages     map[string]*Page
 	nextLabel int
@@ -365,18 +366,25 @@ type DeviceView struct {
 	CurrentPage any            `json:"currentPage"`
 	FirstSeenAt int64          `json:"firstSeenAt"`
 	LastSeenAt  int64          `json:"lastSeenAt"`
+	OnlineSince int64          `json:"onlineSince,omitempty"`
+	System      SystemInfo     `json:"system"`
+	ProjectName string         `json:"projectName,omitempty"`
 }
 
 func viewOf(info store.Device, d *Device) DeviceView {
 	v := DeviceView{
 		ID: info.DeviceID, Code: info.Code, ProjectID: info.ProjectID, Platform: info.Platform, UA: info.UA,
 		App: info.App, Control: ControlNone, FirstSeenAt: info.FirstSeen, LastSeenAt: info.LastSeen,
+		System: ParseUA(info.UA, info.Platform),
 	}
 	if info.UserID != "" {
 		v.UserID = info.UserID
 	}
 	if d != nil {
 		v.Online = d.online()
+		if v.Online && !d.onlineSince.IsZero() {
+			v.OnlineSince = d.onlineSince.UnixMilli()
+		}
 		v.Help = d.Help
 		v.Control = d.Control
 		v.Pages = d.connectedPages()
@@ -509,6 +517,9 @@ func (h *Hub) Presence(ctx context.Context, info store.Device) (code string, con
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	d := h.device(*rec)
+	if !d.online() {
+		d.onlineSince = time.Now()
+	}
 	d.polledAt = time.Now()
 	connect = d.pollConnect
 	d.pollConnect = false
@@ -584,4 +595,77 @@ func normalizeCode(s string) string {
 		return s[:4] + "-" + s[4:]
 	}
 	return s
+}
+
+// DeviceListQuery is the console's org-wide device list (docs/protocol.md §10.7).
+type DeviceListQuery struct {
+	Status    string // online (default) | all
+	ProjectID string
+	Q         string
+	Page      int // 1-based
+	PageSize  int
+	Names     map[string]string // project id -> name, for display and search
+}
+
+// DeviceList returns one page of devices and the total. Online devices come
+// from memory, newest connection first; "all" pages through the store,
+// newest first-seen first.
+func (h *Hub) DeviceList(ctx context.Context, q DeviceListQuery) ([]DeviceView, int, error) {
+	if q.PageSize <= 0 || q.PageSize > 100 {
+		q.PageSize = 20
+	}
+	if q.Page < 1 {
+		q.Page = 1
+	}
+	if q.Status == "all" {
+		stored, total, err := h.store.SearchDevices(ctx, store.DeviceQuery{ProjectID: q.ProjectID, Q: q.Q,
+			Offset: (q.Page - 1) * q.PageSize, Limit: q.PageSize})
+		if err != nil {
+			return nil, 0, err
+		}
+		h.mu.Lock()
+		out := make([]DeviceView, 0, len(stored))
+		for _, info := range stored {
+			d := h.devices[deviceKey(info.ProjectID, info.DeviceID)]
+			if d != nil {
+				info = &d.Info
+			}
+			v := viewOf(*info, d)
+			v.ProjectName = q.Names[v.ProjectID]
+			out = append(out, v)
+		}
+		h.mu.Unlock()
+		return out, total, nil
+	}
+
+	term := strings.ToLower(strings.TrimSpace(q.Q))
+	compact := strings.ReplaceAll(term, "-", "")
+	h.mu.Lock()
+	all := []DeviceView{}
+	for _, d := range h.devices {
+		if (q.ProjectID != "" && d.Info.ProjectID != q.ProjectID) || !d.online() {
+			continue
+		}
+		v := viewOf(d.Info, d)
+		v.ProjectName = q.Names[v.ProjectID]
+		if term != "" {
+			user, _ := v.UserID.(string)
+			hay := strings.ToLower(strings.Join([]string{v.ID, user, v.UA, v.System.Label, v.ProjectName}, "\n"))
+			if !strings.Contains(hay, term) && !strings.Contains(strings.ToLower(strings.ReplaceAll(v.Code, "-", "")), compact) {
+				continue
+			}
+		}
+		all = append(all, v)
+	}
+	h.mu.Unlock()
+	sort.Slice(all, func(i, j int) bool {
+		a, b := all[i], all[j]
+		if a.OnlineSince != b.OnlineSince {
+			return a.OnlineSince > b.OnlineSince
+		}
+		return a.ID < b.ID
+	})
+	total := len(all)
+	start := min((q.Page-1)*q.PageSize, total)
+	return all[start:min(start+q.PageSize, total)], total, nil
 }

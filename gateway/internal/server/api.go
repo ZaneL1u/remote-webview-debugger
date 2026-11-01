@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/zaneliu/remote-webview-debugger/gateway/internal/hub"
 	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
 	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
 )
@@ -51,6 +53,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/api/projects/{id}/keys", admin(s.createKey))
 	mux.HandleFunc("DELETE /v1/api/keys/{id}", admin(s.revokeKey))
 	mux.HandleFunc("GET /v1/api/projects/{id}/devices", member(s.listDevices))
+	mux.HandleFunc("GET /v1/api/devices", member(s.listAllDevices))
+	mux.HandleFunc("GET /v1/api/status", member(s.gatewayStatus))
 	mux.HandleFunc("GET /v1/api/projects/{id}/invites", member(s.listDeviceInvites))
 	mux.HandleFunc("POST /v1/api/projects/{id}/invites", member(s.createDeviceInvite))
 	mux.HandleFunc("DELETE /v1/api/device-invites/{id}", member(s.deleteDeviceInvite))
@@ -512,6 +516,72 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"devices": devices})
+}
+
+// listAllDevices is the device-first view: every project's devices, online
+// ones by default, newest connection first, searchable and paged.
+func (s *Server) listAllDevices(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	num := func(k string) int { n, _ := strconv.Atoi(q.Get(k)); return n }
+	names, err := s.projectNames(r.Context())
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	status := q.Get("status")
+	if status != "all" {
+		status = "online"
+	}
+	query := hub.DeviceListQuery{Status: status, ProjectID: q.Get("project"), Q: q.Get("q"), Page: num("page"),
+		PageSize: num("pageSize"), Names: names}
+	devices, total, err := s.hub.DeviceList(r.Context(), query)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	page, size := max(1, query.Page), query.PageSize
+	if size <= 0 || size > 100 {
+		size = 20
+	}
+	writeJSON(w, map[string]any{"devices": devices, "total": total, "page": page, "pageSize": size})
+}
+
+func (s *Server) projectNames(ctx context.Context) (map[string]string, error) {
+	ps, err := s.store.Projects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]string, len(ps))
+	for _, p := range ps {
+		names[p.ID] = p.Name
+	}
+	return names, nil
+}
+
+// gatewayStatus backs the console's connection indicator.
+func (s *Server) gatewayStatus(w http.ResponseWriter, r *http.Request) {
+	m := s.hub.Metrics()
+	online := 0
+	for _, n := range m.OnlineDevices {
+		online += n
+	}
+	total, err := s.store.CountDevices(r.Context())
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	names, err := s.projectNames(r.Context())
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{
+		"ok": true, "version": s.cfg.Version, "db": s.store.Dialect(), "gatewayUrl": s.GatewayURL(r),
+		"sdkVersion": s.sdkVersion, "startedAt": s.started.UnixMilli(), "uptimeSec": int64(time.Since(s.started).Seconds()),
+		"onlineDevices": online, "totalDevices": total, "connectedPages": m.ConnectedPages,
+		"attachedAgents": m.AttachedAgents, "helpDevices": m.HelpDevices, "pendingApprovals": m.PendingApprovals, "wsConnections": m.WSConnections, "projects": len(names),
+		"serverTime": time.Now().UnixMilli(),
+	})
 }
 
 func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {

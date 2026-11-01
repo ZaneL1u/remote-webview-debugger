@@ -45,12 +45,14 @@ func (s *stats) observe(method string, d time.Duration, err error) {
 
 // Metrics is a point-in-time view for the /metrics endpoint.
 type Metrics struct {
-	OnlineDevices  map[string]int // by project
-	ConnectedPages int
-	AttachedAgents int
-	WSConnections  int64
-	RPC            []RPCMetric
-	Buckets        []float64
+	OnlineDevices    map[string]int // by project
+	ConnectedPages   int
+	AttachedAgents   int
+	HelpDevices      int
+	PendingApprovals int
+	WSConnections    int64
+	RPC              []RPCMetric
+	Buckets          []float64
 }
 
 type RPCMetric struct {
@@ -71,6 +73,12 @@ func (h *Hub) Metrics() Metrics {
 		m.ConnectedPages += d.connectedPages()
 		if d.agent != nil {
 			m.AttachedAgents++
+		}
+		if d.Help && d.online() {
+			m.HelpDevices++
+		}
+		if d.Pending != nil {
+			m.PendingApprovals++
 		}
 	}
 	h.mu.Unlock()

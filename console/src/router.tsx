@@ -3,6 +3,7 @@ import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   Outlet,
   redirect,
 } from '@tanstack/react-router'
@@ -13,6 +14,7 @@ import { ApiError } from '@/lib/api'
 import { meQuery } from '@/lib/queries'
 import { AuditPage } from '@/routes/audit'
 import { DeviceDetailPage } from '@/routes/device-detail'
+import { DevicesPage, validateDevicesSearch } from '@/routes/devices'
 import { AcceptInvitePage } from '@/routes/invite'
 import { LoginPage } from '@/routes/login'
 import { MembersPage } from '@/routes/members'
@@ -64,9 +66,17 @@ const authRoute = createRoute({
   errorComponent: RouteError,
 })
 
-const projectsRoute = createRoute({
+// Device-first: the home page lists every project's devices (docs/protocol.md section 10.7).
+const devicesRoute = createRoute({
   getParentRoute: () => authRoute,
   path: '/',
+  validateSearch: validateDevicesSearch,
+  component: DevicesPage,
+})
+
+const projectsRoute = createRoute({
+  getParentRoute: () => authRoute,
+  path: '/projects',
   component: ProjectsPage,
 })
 
@@ -81,8 +91,28 @@ const projectRoute = createRoute({
 
 const deviceRoute = createRoute({
   getParentRoute: () => authRoute,
-  path: '/projects/$projectId/devices/$deviceId',
+  path: '/devices/$deviceId',
+  // `from`: the project whose device tab linked here, so 返回 goes back to it.
+  validateSearch: (search: Record<string, unknown>): { from?: string } => ({
+    from: typeof search.from === 'string' && search.from ? search.from : undefined,
+  }),
   component: DeviceDetailPage,
+})
+
+// Old links (before devices became first-class) keep working.
+const legacyDeviceRoute = createRoute({
+  getParentRoute: () => authRoute,
+  path: '/projects/$projectId/devices/$deviceId',
+  beforeLoad: ({ params }) => {
+    throw redirect({ to: '/devices/$deviceId', params: { deviceId: params.deviceId }, search: { from: params.projectId }, replace: true })
+  },
+})
+
+const docsRoute = createRoute({
+  getParentRoute: () => authRoute,
+  path: '/docs',
+  // Code-split: the guide is long and only needed when someone opens it.
+  component: lazyRouteComponent(() => import('@/routes/docs'), 'DocsPage'),
 })
 
 const membersRoute = createRoute({
@@ -100,7 +130,16 @@ const auditRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   loginRoute,
   inviteRoute,
-  authRoute.addChildren([projectsRoute, projectRoute, deviceRoute, membersRoute, auditRoute]),
+  authRoute.addChildren([
+    devicesRoute,
+    projectsRoute,
+    projectRoute,
+    deviceRoute,
+    legacyDeviceRoute,
+    docsRoute,
+    membersRoute,
+    auditRoute,
+  ]),
 ])
 
 export function createAppRouter(queryClient: QueryClient) {

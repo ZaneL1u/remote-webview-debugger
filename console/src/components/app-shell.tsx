@@ -1,17 +1,33 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useNavigate } from '@tanstack/react-router'
-import { ChevronDownIcon, FolderIcon, KeyRoundIcon, LogOutIcon, ScrollTextIcon, UsersIcon } from 'lucide-react'
+import {
+  BookOpenTextIcon,
+  ChevronDownIcon,
+  FolderKanbanIcon,
+  KeyRoundIcon,
+  LogOutIcon,
+  MonitorIcon,
+  MoonIcon,
+  ScrollTextIcon,
+  SmartphoneIcon,
+  SunIcon,
+  UsersIcon,
+} from 'lucide-react'
+import type * as React from 'react'
 import { useState } from 'react'
 
-import { Logo } from '@/components/logo'
+import { GatewayStatus } from '@/components/gateway-status'
+import { BRAND, Logo } from '@/components/logo'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
@@ -19,16 +35,25 @@ import { ChangePasswordDialog } from '@/features/change-password-dialog'
 import { api } from '@/lib/api'
 import { can, roleLabels, useMe } from '@/lib/permissions'
 import { configQuery } from '@/lib/queries'
+import { useOrgStream } from '@/lib/stream'
+import { setTheme, type ThemeChoice, useThemeChoice } from '@/lib/theme'
+import { cn } from '@/lib/utils'
 
-const navLink =
-  'rounded-md px-2.5 py-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground'
+type NavItem = { to: '/' | '/projects' | '/audit' | '/members'; label: string; icon: React.ReactNode; exact?: boolean }
+
+const navBase =
+  'relative inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring [&_svg]:size-4'
+const navActive = 'bg-accent text-foreground'
 
 export function AppShell() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const config = useQuery(configQuery)
   const me = useMe()
+  const theme = useThemeChoice()
   const [passwordOpen, setPasswordOpen] = useState(false)
+  // One org-wide SSE connection for the whole signed-in session (lib/stream.ts).
+  useOrgStream()
   const logout = useMutation({
     mutationFn: api.logout,
     meta: { silent: true },
@@ -37,50 +62,70 @@ export function AppShell() {
       void navigate({ to: '/login', replace: true })
     },
   })
-  const showMembers = can(me, 'member.view')
-  const showAudit = can(me, 'audit.org')
   const initial = (me?.name || me?.email || '?').slice(0, 1).toUpperCase()
+
+  const nav: NavItem[] = [
+    { to: '/', label: '设备', icon: <SmartphoneIcon />, exact: true },
+    { to: '/projects', label: '项目', icon: <FolderKanbanIcon /> },
+    ...(can(me, 'audit.org') ? [{ to: '/audit' as const, label: '审计', icon: <ScrollTextIcon /> }] : []),
+    ...(can(me, 'member.view') ? [{ to: '/members' as const, label: '成员', icon: <UsersIcon /> }] : []),
+  ]
 
   return (
     <div className="flex min-h-dvh flex-col">
-      <header className="sticky top-0 z-40 border-b bg-background/85 backdrop-blur supports-[backdrop-filter]:bg-background/70">
-        <div className="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 sm:px-6">
-          <Link to="/" className="flex items-center gap-2 font-semibold tracking-tight">
-            <Logo className="size-6" />
-            <span>RWD 控制台</span>
+      <a
+        href="#main"
+        className="sr-only z-50 rounded-md bg-brand px-3 py-2 text-brand-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+      >
+        跳到主要内容
+      </a>
+      <header className="sticky top-0 z-40 border-b bg-header backdrop-blur-xl backdrop-saturate-150">
+        <div className="mx-auto flex h-14 max-w-7xl items-center gap-2 px-4 sm:px-6">
+          <Link
+            to="/"
+            className="-ml-1 flex shrink-0 items-center gap-2.5 rounded-md px-1 py-1 outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
+            aria-label={`${BRAND.name} 首页`}
+          >
+            <Logo className="size-7" />
+            <span className="font-semibold tracking-tight">
+              <span className="xl:hidden">{BRAND.short}</span>
+              <span className="hidden xl:inline">{BRAND.name}</span>
+            </span>
           </Link>
-          <nav className="ml-2 hidden items-center gap-1 text-sm sm:flex" aria-label="主导航">
-            <Link
-              to="/"
-              className={navLink}
-              activeProps={{ className: 'text-foreground' }}
-              activeOptions={{ exact: false }}
-            >
-              项目
-            </Link>
-            {showMembers && (
-              <Link to="/members" className={navLink} activeProps={{ className: 'text-foreground' }}>
-                成员
+          <span className="mx-1.5 hidden h-5 w-px bg-border md:block" aria-hidden />
+          <nav className="hidden items-center gap-0.5 md:flex" aria-label="主导航">
+            {nav.map((item) => (
+              <Link
+                key={item.to}
+                to={item.to}
+                className={navBase}
+                activeProps={{ className: navActive, 'aria-current': 'page' }}
+                activeOptions={{ exact: item.exact ?? false, includeSearch: false }}
+              >
+                {item.icon}
+                {item.label}
               </Link>
-            )}
-            {showAudit && (
-              <Link to="/audit" className={navLink} activeProps={{ className: 'text-foreground' }}>
-                审计
-              </Link>
-            )}
+            ))}
           </nav>
-          <div className="ml-auto flex items-center gap-2">
-            {config.data?.version && (
-              <span className="hidden font-mono text-xs text-muted-foreground md:inline">网关 v{config.data.version}</span>
-            )}
+          <div className="ml-auto flex items-center gap-1 sm:gap-1.5">
+            <GatewayStatus />
+            <Link
+              to="/docs"
+              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'gap-1.5 max-sm:size-8 max-sm:px-0')}
+              activeProps={{ className: 'border-brand/40 bg-brand-soft text-brand hover:bg-brand-soft hover:text-brand' }}
+              aria-label="接入说明"
+            >
+              <BookOpenTextIcon />
+              <span className="hidden sm:inline">接入说明</span>
+            </Link>
             <DropdownMenu>
               <DropdownMenuTrigger
-                render={<Button variant="ghost" size="sm" className="gap-2 px-1.5" aria-label="账号菜单" />}
+                render={<Button variant="ghost" size="sm" className="gap-1.5 px-1.5" aria-label="账号菜单" />}
               >
-                <span className="flex size-6 items-center justify-center rounded-full bg-brand-soft text-xs font-semibold text-brand">
+                <span className="bg-brand-gradient flex size-6 items-center justify-center rounded-full text-[11px] font-semibold text-white">
                   {initial}
                 </span>
-                <span className="hidden max-w-32 truncate sm:inline">{me?.name || me?.email}</span>
+                <span className="hidden max-w-28 truncate lg:inline">{me?.name || me?.email}</span>
                 <ChevronDownIcon className="size-3.5 text-muted-foreground" />
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-60">
@@ -92,26 +137,24 @@ export function AppShell() {
                   <p className="truncate text-xs text-muted-foreground">{me?.email}</p>
                 </div>
                 <DropdownMenuSeparator />
-                <DropdownMenuGroup className="sm:hidden">
-                  <DropdownMenuLabel>导航</DropdownMenuLabel>
-                  <DropdownMenuItem onClick={() => void navigate({ to: '/' })}>
-                    <FolderIcon />
-                    项目
-                  </DropdownMenuItem>
-                  {showMembers && (
-                    <DropdownMenuItem onClick={() => void navigate({ to: '/members' })}>
-                      <UsersIcon />
-                      成员
-                    </DropdownMenuItem>
-                  )}
-                  {showAudit && (
-                    <DropdownMenuItem onClick={() => void navigate({ to: '/audit' })}>
-                      <ScrollTextIcon />
-                      审计
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>外观</DropdownMenuLabel>
+                  <DropdownMenuRadioGroup value={theme} onValueChange={(v) => setTheme(v as ThemeChoice)}>
+                    <DropdownMenuRadioItem value="system">
+                      <MonitorIcon />
+                      跟随系统
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="light">
+                      <SunIcon />
+                      浅色
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="dark">
+                      <MoonIcon />
+                      深色
+                    </DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
                 </DropdownMenuGroup>
+                <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => setPasswordOpen(true)}>
                   <KeyRoundIcon />
                   修改密码
@@ -124,10 +167,43 @@ export function AppShell() {
             </DropdownMenu>
           </div>
         </div>
+        {/* Phones: the sections stay one tap away in a second row. */}
+        <nav
+          className="mx-auto flex max-w-7xl items-center gap-1 overflow-x-auto px-3 pb-2 [scrollbar-width:none] md:hidden [&::-webkit-scrollbar]:hidden"
+          aria-label="主导航"
+        >
+          {nav.map((item) => (
+            <Link
+              key={item.to}
+              to={item.to}
+              className={cn(navBase, 'h-8 shrink-0')}
+              activeProps={{ className: navActive, 'aria-current': 'page' }}
+              activeOptions={{ exact: item.exact ?? false, includeSearch: false }}
+            >
+              {item.icon}
+              {item.label}
+            </Link>
+          ))}
+        </nav>
       </header>
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-6 pb-16 sm:px-6">
+      <main id="main" className="mx-auto w-full max-w-7xl flex-1 px-4 pt-6 pb-16 sm:px-6 sm:pt-8">
         <Outlet />
       </main>
+      <footer className="border-t">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-5 text-xs text-muted-foreground sm:px-6">
+          <span className="flex items-center gap-2">
+            <Logo className="size-4" />
+            <span className="font-medium text-foreground/80">{BRAND.name}</span>
+            <span className="hidden sm:inline">· {BRAND.tagline}</span>
+          </span>
+          <span className="flex items-center gap-4">
+            <Link to="/docs" className="hover:text-foreground">
+              接入说明
+            </Link>
+            {config.data?.version && <span className="font-mono">网关 v{config.data.version}</span>}
+          </span>
+        </div>
+      </footer>
       <ChangePasswordDialog open={passwordOpen} onOpenChange={setPasswordOpen} email={me?.email} />
     </div>
   )

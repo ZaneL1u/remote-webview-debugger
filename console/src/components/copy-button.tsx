@@ -8,13 +8,15 @@ import { cn } from '@/lib/utils'
 type Props = {
   value: string
   label?: string
+  /** Accessible name when there is no visible label (defaults to 复制). */
+  ariaLabel?: string
   toastLabel?: string
   className?: string
   size?: 'xs' | 'sm' | 'icon-xs' | 'icon-sm'
   variant?: 'outline' | 'ghost' | 'secondary' | 'brand'
 }
 
-export function CopyButton({ value, label, toastLabel, className, size, variant = 'outline' }: Props) {
+export function CopyButton({ value, label, ariaLabel, toastLabel, className, size, variant = 'outline' }: Props) {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
@@ -29,8 +31,13 @@ export function CopyButton({ value, label, toastLabel, className, size, variant 
       variant={variant}
       size={size ?? (label ? 'xs' : 'icon-xs')}
       className={cn(className)}
-      aria-label={label ?? '复制'}
-      onClick={async () => {
+      aria-label={ariaLabel ?? label ?? '复制'}
+      title={ariaLabel}
+      data-copied={copied || undefined}
+      onClick={async (e) => {
+        // Copy buttons sit inside clickable rows and cards; copying must not navigate.
+        e.stopPropagation()
+        e.preventDefault()
         if (await copyText(value, toastLabel)) setCopied(true)
       }}
     >

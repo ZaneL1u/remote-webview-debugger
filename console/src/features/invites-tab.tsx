@@ -200,8 +200,9 @@ function InviteRow({
                 <>
                   {' · '}
                   <Link
-                    to="/projects/$projectId/devices/$deviceId"
-                    params={{ projectId: project.id, deviceId: inv.deviceId }}
+                    to="/devices/$deviceId"
+                    params={{ deviceId: inv.deviceId }}
+                    search={{ from: project.id }}
                     className="inline-flex items-center text-brand hover:underline"
                   >
                     查看设备

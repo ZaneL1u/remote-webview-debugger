@@ -8,8 +8,11 @@ import type {
   Device,
   DeviceDetail,
   DeviceInvite,
+  DeviceListPage,
+  DeviceListParams,
   DeviceStatusFilter,
   GatewayConfig,
+  GatewayStatus,
   Integration,
   Me,
   Member,
@@ -147,6 +150,15 @@ export const api = {
     request<CreatedApiKey>(`/projects/${enc(projectId)}/keys`, { method: 'POST', body: input }),
   revokeKey: (id: string) => request<{ ok: true }>(`/keys/${enc(id)}`, { method: 'DELETE' }),
 
+  status: () => request<GatewayStatus>('/status'),
+
+  /** Every project's devices, paged (section 10.7). */
+  allDevices: ({ status, q, project, page, pageSize }: DeviceListParams) => {
+    const params = new URLSearchParams({ status, page: String(page), pageSize: String(pageSize) })
+    if (q) params.set('q', q)
+    if (project) params.set('project', project)
+    return request<DeviceListPage>(`/devices?${params}`)
+  },
   devices: (projectId: string, status: DeviceStatusFilter) =>
     request<{ devices: Device[] }>(`/projects/${enc(projectId)}/devices?status=${status}`).then((r) => r.devices),
   device: (id: string) => request<DeviceDetail>(`/devices/${enc(id)}`),

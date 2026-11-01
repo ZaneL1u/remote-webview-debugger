@@ -45,7 +45,7 @@ export function SettingsTab({ project }: { project: Project }) {
     onSuccess: () => {
       queryClient.setQueryData<Project[]>(projectsQuery.queryKey, (old) => old?.filter((p) => p.id !== project.id))
       toast.success(`项目「${project.name}」已删除`)
-      void navigate({ to: '/', replace: true })
+      void navigate({ to: '/projects', replace: true })
     },
   })
 

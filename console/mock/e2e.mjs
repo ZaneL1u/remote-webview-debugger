@@ -31,11 +31,13 @@ const viewports = [
 ]
 
 // Deliberate failures: 401 on /me before login and on a wrong password, 503 on the SSE stream while the
-// mock has it switched off, 400 on a wrong current password, 404 on a bogus member invite.
+// mock has it switched off, 503 on /status while the mock reports the gateway down, 400 on a wrong current
+// password, 404 on a bogus member invite.
 const expectedFailures = [
   [401, /\/v1\/api\/me$/],
   [401, /\/v1\/api\/auth\/login$/],
-  [503, /\/v1\/api\/stream\?/],
+  [503, /\/v1\/api\/stream(\?|$)/],
+  [503, /\/v1\/api\/status$/],
   [400, /\/v1\/api\/me\/password$/],
   [404, /\/v1\/api\/invites\/[^/]+$/],
 ]
@@ -46,6 +48,10 @@ function isExpected(msg) {
 
 async function mockSse(down) {
   await fetch(`${base}/__mock/sse?down=${down ? 1 : 0}`, { method: 'POST' })
+}
+
+async function mockStatus(down) {
+  await fetch(`${base}/__mock/status?down=${down ? 1 : 0}`, { method: 'POST' })
 }
 
 const visible = (locator) => locator.filter({ visible: true }).first()
@@ -76,7 +82,7 @@ async function login(page, email = 'admin@example.com', password = 'admin') {
   await page.getByLabel('密码').fill(password)
   await page.getByRole('button', { name: '登录' }).click()
   await page.waitForURL(`${base}/`)
-  await page.getByRole('heading', { name: '项目' }).waitFor()
+  await page.getByRole('heading', { name: '设备', exact: true }).waitFor()
 }
 
 async function logout(page) {
@@ -102,7 +108,13 @@ async function run(vp) {
   await page.goto(`${base}/`)
   await login(page)
 
-  // 2. project list
+  // 2. device-first home, gateway status, integration guide
+  await devicesHome(page, n)
+  await gatewayStatus(page, n)
+  await docs(page, n)
+
+  // project list
+  await page.goto(`${base}/projects`)
   await page.getByText('商城 App').waitFor()
   await shot(page, `${n}-03-projects`)
 
@@ -166,7 +178,7 @@ async function run(vp) {
   await page.getByText('允许的域名已保存').filter({ visible: true }).first().waitFor()
 
   // 6. demo project devices
-  await page.goto(`${base}/`)
+  await page.goto(`${base}/projects`)
   await page.getByText('商城 App').click()
   await page.getByRole('tab', { name: '设备' }).waitFor()
   await page.getByText('求助中').filter({ visible: true }).first().waitFor()
@@ -409,6 +421,9 @@ async function acceptInvite(vp, inviteUrl, n) {
   await page.getByLabel('确认密码').fill('member-pass-1')
   await page.getByRole('button', { name: '接受邀请并登录' }).click()
   await page.waitForURL(`${base}/`)
+  await page.getByRole('heading', { name: '设备', exact: true }).waitFor()
+  await rowsVisible(page)
+  await page.goto(`${base}/projects`)
   await page.getByRole('heading', { name: '项目' }).waitFor()
   await page.getByText('商城 App').waitFor()
   if (await page.getByRole('button', { name: '新建项目' }).count()) throw new Error('member should not see 新建项目')
@@ -447,9 +462,199 @@ async function acceptInvite(vp, inviteUrl, n) {
   await ctx.close()
 }
 
+const rowSel = '[data-device-row], [data-device-card]'
+
+async function rowsVisible(page) {
+  await visible(page.locator(rowSel)).waitFor()
+}
+
+async function visibleRows(page) {
+  return page.locator(rowSel).filter({ visible: true })
+}
+
+async function totalShown(page) {
+  const text = await page.getByTestId('device-total').innerText()
+  return Number(text.match(/(\d+)/)?.[1] ?? NaN)
+}
+
+async function waitTotal(page, predicate, timeout = 10_000) {
+  const start = Date.now()
+  for (;;) {
+    const t = await totalShown(page).catch(() => NaN)
+    if (predicate(t)) return t
+    if (Date.now() - start > timeout) throw new Error(`device total ${t} did not match`)
+    await page.waitForTimeout(150)
+  }
+}
+
+/** The device-first home page (docs/protocol.md section 10.7). */
+async function devicesHome(page, n) {
+  await rowsVisible(page)
+  const online = await waitTotal(page, (t) => t > 20)
+  if (online < 30) throw new Error(`expected ~45 online devices, got ${online}`)
+  await page.waitForTimeout(400)
+  await shot(page, `${n}-03a-devices-home`, { fullPage: n === 'desktop' })
+  await shot(page, `${n}-03a-devices-home-full`)
+
+  // paging: page 2, then page size 50
+  await page.getByRole('button', { name: '下一页' }).click()
+  await page.waitForURL(/[?&]page=2/)
+  await page.getByTestId('pagination-summary').filter({ hasText: '第 21–' }).waitFor()
+  if ((await (await visibleRows(page)).count()) < 1) throw new Error('page 2 is empty')
+  await shot(page, `${n}-03b-devices-page2`, { fullPage: false })
+  await page.getByLabel('每页数量').selectOption('50')
+  await page.waitForURL((u) => u.searchParams.get('pageSize') === '50' && !u.searchParams.has('page'))
+  await page.getByTestId('pagination-summary').filter({ hasText: /^第 1–\d+ 台/ }).waitFor()
+  await page.getByLabel('每页数量').selectOption('20')
+  await page.waitForURL((u) => !u.searchParams.has('pageSize'))
+
+  // search by (part of) a device id, then copy the id and the code
+  const firstId = await visible(page.getByTestId('device-id')).getAttribute('title')
+  const search = page.getByRole('searchbox', { name: '搜索设备' })
+  await search.fill(firstId.slice(0, 13))
+  await page.waitForURL((u) => u.searchParams.get('q') === firstId.slice(0, 13))
+  await waitTotal(page, (t) => t === 1)
+  const row = visible(page.locator(rowSel))
+  if ((await row.locator('[data-testid="device-id"]').getAttribute('title')) !== firstId) throw new Error('search by id found another device')
+  await shot(page, `${n}-03c-devices-search-id`, { fullPage: false })
+  await row.getByRole('button', { name: '复制设备 ID' }).click()
+  await visible(page.getByText('设备 ID 已复制')).waitFor()
+  const copied = await page.evaluate(() => navigator.clipboard.readText())
+  if (copied !== firstId) throw new Error(`copied ${copied}, expected ${firstId}`)
+  await row.getByRole('button', { name: '复制设备码' }).click()
+  await visible(page.getByText(/设备码 .+ 已复制/)).waitFor()
+  const code = await page.evaluate(() => navigator.clipboard.readText())
+  if (!/^[2-9A-Z]{4}-[2-9A-Z]{4}$/.test(code)) throw new Error(`copied code ${code}`)
+
+  // the code matches without its dash
+  await search.fill('gsjhev2j')
+  await visible(page.locator('[data-device-row="GSJH-EV2J"], [data-device-card="GSJH-EV2J"]')).waitFor()
+  await waitTotal(page, (t) => t === 1)
+
+  // nothing matches -> empty state -> clear
+  await search.fill('zz-no-such-device')
+  await page.getByText('没有匹配「zz-no-such-device」的设备').waitFor()
+  await shot(page, `${n}-03d-devices-no-match`, { fullPage: false })
+  await page.getByRole('button', { name: '清除筛选' }).last().click()
+  await page.waitForURL((u) => !u.searchParams.has('q'))
+  await waitTotal(page, (t) => t > 20)
+
+  // online -> all devices
+  await page.getByRole('button', { name: '全部设备' }).click()
+  await page.waitForURL(/[?&]status=all/)
+  const all = await waitTotal(page, (t) => t > online)
+  await visible(page.getByText(/^离线 · /)).waitFor()
+  await shot(page, `${n}-03e-devices-all`, { fullPage: false })
+  if (all <= online) throw new Error('all devices should include offline ones')
+  await page.getByRole('button', { name: '在线', exact: true }).click()
+  await page.waitForURL((u) => !u.searchParams.has('status'))
+
+  // filter by project
+  await page.getByLabel('按项目筛选').selectOption({ label: '会员中心' })
+  await page.waitForURL(/[?&]project=/)
+  await waitTotal(page, (t) => t > 0 && t < online)
+  await page.getByLabel('按项目筛选').selectOption({ label: '全部项目' })
+  await page.waitForURL((u) => !u.searchParams.has('project'))
+
+  // a row opens the device; 返回 keeps the list's filters
+  await page.goto(`${base}/?page=2`)
+  await rowsVisible(page)
+  await visible(page.locator(rowSel)).click({ position: { x: 280, y: 30 } })
+  await page.waitForURL(/\/devices\/[0-9a-f-]+$/)
+  await page.getByText('时间线').waitFor()
+  await page.getByText('设备 ID', { exact: true }).waitFor()
+  await page.getByRole('link', { name: '全部设备' }).click()
+  await page.waitForURL(/\/\?page=2$/)
+  await rowsVisible(page)
+  await page.goto(`${base}/`)
+  await rowsVisible(page)
+}
+
+/** Header connection indicator: connected, SSE down (degraded, polling) and gateway unreachable. */
+async function gatewayStatus(page, n) {
+  const pill = page.locator('header [data-gateway]')
+  await page.locator('header [data-gateway="connected"]').waitFor({ timeout: 20_000 })
+  await pill.click()
+  const details = page.getByTestId('gateway-status-details')
+  await details.getByText('网关已连接').waitFor()
+  await details.getByText('SSE 实时').waitFor()
+  await details.getByText('0.2.0-mock').waitFor()
+  await shot(page, `${n}-03f-status-popover`, { fullPage: false })
+  await page.keyboard.press('Escape')
+
+  await mockSse(true)
+  await page.locator('header [data-gateway="degraded"]').waitFor({ timeout: 15_000 })
+  await visible(page.locator('[data-stream="down"]')).waitFor()
+  await pill.click()
+  await details.getByText('轮询中').waitFor()
+  await details.getByText(/实时推送已断开/).waitFor()
+  await shot(page, `${n}-03g-status-degraded`, { fullPage: false })
+  await page.keyboard.press('Escape')
+  await mockSse(false)
+  await page.locator('header [data-gateway="connected"]').waitFor({ timeout: 40_000 })
+
+  await mockStatus(true)
+  await pill.click()
+  await details.getByRole('button', { name: '检查' }).click()
+  await page.locator('header [data-gateway="disconnected"]').waitFor({ timeout: 20_000 })
+  await details.getByText('网关已断开').waitFor()
+  await shot(page, `${n}-03h-status-disconnected`, { fullPage: false })
+  await mockStatus(false)
+  await details.getByRole('button', { name: '检查' }).click()
+  await page.locator('header [data-gateway="connected"]').waitFor({ timeout: 20_000 })
+  await page.keyboard.press('Escape')
+}
+
+/** 接入说明: reachable from the header, personalised with the gateway URL and a project's App Key. */
+async function docs(page, n) {
+  await page.locator('header').getByRole('link', { name: '接入说明' }).click()
+  await page.waitForURL(/\/docs$/)
+  await page.getByRole('heading', { name: /从一行脚本/ }).waitFor()
+  const gateway = `${base}/v1`
+  await page.getByText(`<script src="${gateway}/sdk.js"></script>`).first().waitFor()
+  await page.getByRole('combobox', { name: '选择项目' }).waitFor()
+  const appKey = await page.locator('span[title^="rwd_pk_"]').first().getAttribute('title')
+  if (!appKey?.startsWith('rwd_pk_')) throw new Error('docs should show a project App Key')
+  await page.getByText(appKey).nth(1).waitFor()
+  await shot(page, `${n}-03i-docs`, { fullPage: false })
+  // pick another project: the snippets follow
+  await page.getByRole('combobox', { name: '选择项目' }).selectOption({ label: '会员中心' })
+  await page.waitForFunction((k) => !document.body.innerText.includes(k), appKey)
+  await page.getByText(`claude mcp add --transport http rwd ${gateway}/mcp`).first().waitFor()
+  for (const tool of ['wait_for_event', 'find_elements', 'batch_actions', 'get_storage']) await page.getByText(tool, { exact: true }).first().waitFor()
+  if (n === 'desktop') {
+    await page.getByRole('navigation', { name: '目录' }).first().getByRole('link', { name: 'MCP 工具一览' }).click()
+    await page.waitForURL(/#tools$/)
+  } else {
+    await page.goto(`${base}/docs#tools`)
+  }
+  await page.waitForTimeout(400)
+  await shot(page, `${n}-03j-docs-tools`, { fullPage: false })
+  await page.goto(`${base}/docs#native`)
+  await page.getByRole('tab', { name: 'Android（Kotlin，参考）' }).click()
+  await page.getByText(/addDocumentStartJavaScript\(webView, boot/).waitFor()
+  await page.getByRole('tab', { name: 'iOS（Swift）' }).click()
+  await page.getByText(/wdmcpScreenshot/).first().waitFor()
+  await shot(page, `${n}-03k-docs-native`, { fullPage: false })
+  await shot(page, `${n}-03l-docs-full`)
+  await page.goto(`${base}/`)
+  await rowsVisible(page)
+}
+
 async function runDark(vp) {
   const { ctx, page } = await newPage(vp, 'dark')
   await login(page)
+  await rowsVisible(page)
+  await shot(page, `${vp.name}-dark-devices-home`)
+  await page.locator('header [data-gateway]').click()
+  await page.getByTestId('gateway-status-details').waitFor()
+  await shot(page, `${vp.name}-dark-status-popover`, { fullPage: false })
+  await page.keyboard.press('Escape')
+  await page.goto(`${base}/docs#mcp`)
+  await page.getByText('batch_actions').first().waitFor()
+  await shot(page, `${vp.name}-dark-docs-mcp`, { fullPage: false })
+  await page.goto(`${base}/projects`)
+  await page.getByText('商城 App').waitFor()
   await shot(page, `${vp.name}-dark-projects`)
   await page.getByText('商城 App').click()
   await page.getByText('求助中').filter({ visible: true }).first().waitFor()

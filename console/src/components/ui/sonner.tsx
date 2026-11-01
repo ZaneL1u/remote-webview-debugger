@@ -1,10 +1,13 @@
 import type * as React from 'react'
 import { Toaster as Sonner, type ToasterProps } from 'sonner'
 
+import { useResolvedTheme } from '@/lib/theme'
+
 function Toaster(props: ToasterProps) {
+  const theme = useResolvedTheme()
   return (
     <Sonner
-      theme="system"
+      theme={theme}
       className="toaster group"
       style={
         {

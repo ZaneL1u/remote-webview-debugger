@@ -14,8 +14,13 @@
 // no devices gets its first device ~6 seconds after its integration endpoint is first polled, to exercise
 // the 接入验证 flow. A device invite is "used" by a fake device 20 seconds after it is created.
 //
-// Mock-only control endpoint (not part of the protocol): POST /__mock/sse?down=1 drops every stream and
-// answers new ones with 503, to exercise the polling fallback; ?down=0 restores it.
+// Mock-only control endpoints (not part of the protocol): POST /__mock/sse?down=1 drops every stream and
+// answers new ones with 503, to exercise the polling fallback; ?down=0 restores it. POST /__mock/status?down=1
+// makes GET /v1/api/status answer 503 (the header's "disconnected" state).
+//
+// The device fleet is deliberately varied (iOS / iPadOS / Android / HarmonyOS, WebViews and in-app browsers
+// such as WeChat, Alipay and Feishu, plus desktop browsers) with ~45 devices online, so the cross-project
+// device list (section 10.7) has something to search and page through.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createReadStream, existsSync, statSync } from 'node:fs'
@@ -66,8 +71,10 @@ const deviceInvites = new Map()
 const integrationFirstPoll = new Map()
 const auditLog = [] // oldest first
 let auditSeq = 0
-const streams = new Set() // { res, projectId }
+const streams = new Set() // { res, projectId (null: every project) }
 let sseDown = false
+let statusDown = false
+const startedAt = now() - (3 * 86_400_000 + 4 * 3_600_000 + 17 * 60_000)
 
 const DEFAULT_POLICY = {
   approval: 'prompt',
@@ -144,6 +151,80 @@ const UAS = {
   web: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
 }
 
+// [platform, user agent] — what real phones send from App WebViews and in-app browsers.
+const UA_POOL = [
+  ['ios', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'],
+  ['ios', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'],
+  ['ios', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50(0x1800323c) NetType/WIFI Language/zh_CN'],
+  ['ios', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'],
+  ['ios', 'Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'],
+  ['ios', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Lark/7.30.0 LarkLocale/zh_CN'],
+  ['android', 'Mozilla/5.0 (Linux; Android 15; Pixel 9 Build/AP4A.250105.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.7339.51 Mobile Safari/537.36'],
+  ['android', 'Mozilla/5.0 (Linux; Android 14; SM-S918B Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.135 Mobile Safari/537.36'],
+  ['android', 'Mozilla/5.0 (Linux; Android 13; 2211133C Build/TKQ1.220905.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/122.0.6261.120 Mobile Safari/537.36 XWEB/1220133 MMWEBSDK/20240404 MicroMessenger/8.0.49.2600(0x28003133) WeChat/arm64 Weixin NetType/WIFI Language/zh_CN ABI/arm64'],
+  ['android', 'Mozilla/5.0 (Linux; Android 14; V2309A Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36 AlipayClient/10.6.30.8000 Language/zh-Hans'],
+  ['android', 'Mozilla/5.0 (Linux; Android 12; PGT-AN10 Build/HUAWEIPGT-AN10; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/114.0.5735.196 Mobile Safari/537.36 DingTalk/7.6.15'],
+  ['android', 'Mozilla/5.0 (Linux; Android 15; PKG110 Build/UKQ1.231108.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.6998.39 Mobile Safari/537.36'],
+  ['android', 'Mozilla/5.0 (Phone; OpenHarmony 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 Mobile'],
+  ['android', 'Mozilla/5.0 (Phone; OpenHarmony 4.1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 ArkWeb/4.1.6.1 Mobile MicroMessenger/8.0.1.30'],
+  ['web', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36'],
+  ['web', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0'],
+]
+
+/** Port of gateway/internal/hub/system.go ParseUA (best effort). */
+function parseUA(ua, platform) {
+  const s = { os: '', osVersion: '', model: '', browser: '', label: '' }
+  let m
+  if (/OpenHarmony|HarmonyOS/.test(ua)) {
+    s.os = 'HarmonyOS'
+    if ((m = ua.match(/(?:OpenHarmony|HarmonyOS)[ /]?(\d+(?:\.\d+)*)?/))) s.osVersion = m[1] ?? ''
+  } else if (/iPhone|iPad|iPod/.test(ua)) {
+    ;[s.os, s.model] = ua.includes('iPad') ? ['iPadOS', 'iPad'] : ['iOS', 'iPhone']
+    if ((m = ua.match(/(?:iPhone|CPU) OS (\d+(?:_\d+)*)/))) s.osVersion = m[1].replaceAll('_', '.')
+  } else if (ua.includes('Android')) {
+    s.os = 'Android'
+    if ((m = ua.match(/Android (\d+(?:\.\d+)*)(?:; ([^;)]+))?/))) {
+      s.osVersion = m[1]
+      let model = (m[2] ?? '').trim()
+      const i = model.indexOf(' Build/')
+      if (i >= 0) model = model.slice(0, i)
+      if (model !== 'K' && model !== 'wv') s.model = model
+    }
+  } else if (/Macintosh|Mac OS X/.test(ua)) {
+    s.os = 'macOS'
+  } else if (ua.includes('Windows')) {
+    s.os = 'Windows'
+  } else if (ua.includes('Linux')) {
+    s.os = 'Linux'
+  }
+  if (!s.os) s.os = platform === 'ios' ? 'iOS' : platform === 'android' ? 'Android' : ''
+  const products = [
+    [/MicroMessenger\/(\d+(?:\.\d+)*)/, '微信'],
+    [/(?:Lark|Feishu)\/(\d+(?:\.\d+)*)/, '飞书'],
+    [/DingTalk\/(\d+(?:\.\d+)*)/, '钉钉'],
+    [/AlipayClient\/(\d+(?:\.\d+)*)/, '支付宝'],
+    [/EdgA?\/(\d+)/, 'Edge'],
+    [/(?:CriOS|Chrome)\/(\d+)/, 'Chrome'],
+    [/(?:FxiOS|Firefox)\/(\d+)/, 'Firefox'],
+  ]
+  for (const [re, name] of products) {
+    if ((m = ua.match(re))) {
+      s.browser = `${name} ${m[1]}`
+      break
+    }
+  }
+  const superApp = s.browser && !/^(Chrome|Edge|Firefox)/.test(s.browser)
+  if (!superApp) {
+    if (s.os === 'Android' && ua.includes('; wv)')) s.browser = 'WebView'
+    else if (s.browser) {
+      // keep
+    } else if (ua.includes('Safari/') && (m = ua.match(/Version\/(\d+(?:\.\d+)?)/))) s.browser = `Safari ${m[1]}`
+    else if (s.os === 'iOS' || s.os === 'iPadOS' || ua.includes('AppleWebKit')) s.browser = 'WebView'
+  }
+  s.label = [s.os && `${s.os} ${s.osVersion}`.trim(), s.model, s.browser].filter(Boolean).join(' · ')
+  return s
+}
+
 const SITE = 'https://m.shop.example.com'
 const PAGES = [
   { path: '/', title: '首页' },
@@ -205,6 +286,7 @@ function makePage(dev, index, { opener = null, visibility = 'visible', focused =
 
 function createDevice(projectId, opts = {}) {
   const platform = opts.platform ?? pick(['ios', 'android', 'ios', 'android', 'web'])
+  const ua = opts.ua ?? UAS[platform]
   const t = now()
   const dev = {
     id: randomUUID(),
@@ -212,8 +294,9 @@ function createDevice(projectId, opts = {}) {
     projectId,
     userId: opts.userId === undefined ? (rand() < 0.75 ? `u_${10000 + Math.floor(rand() * 89999)}` : null) : opts.userId,
     platform,
-    ua: UAS[platform],
-    app: platform === 'web' ? null : { name: '商城', version: pick(['5.12.0', '5.12.1', '5.11.3']) },
+    ua,
+    system: parseUA(ua, platform),
+    app: opts.app !== undefined ? opts.app : platform === 'web' ? null : { name: '商城', version: pick(['5.12.0', '5.12.1', '5.11.3']) },
     online: opts.online ?? true,
     help: opts.help ?? false,
     control: opts.control ?? 'none',
@@ -223,6 +306,7 @@ function createDevice(projectId, opts = {}) {
     invited: opts.invited ?? false,
     firstSeenAt: t - (opts.age ?? Math.floor(rand() * 86_400_000 * 5)),
     lastSeenAt: opts.online === false ? t - (opts.offlineFor ?? Math.floor(rand() * 7_200_000)) : t,
+    onlineSince: null,
     pages: [],
     timeline: [],
     _labelSeq: 0,
@@ -232,6 +316,8 @@ function createDevice(projectId, opts = {}) {
     _resolveAt: 0,
   }
   if (dev.online) {
+    dev.onlineSince = t - (opts.onlineFor ?? Math.floor(rand() * 3 * 3_600_000))
+    if (dev.onlineSince < dev.firstSeenAt) dev.firstSeenAt = dev.onlineSince
     const n = opts.pages ?? 1 + Math.floor(rand() * 3)
     for (let i = 0; i < n; i++) {
       const last = dev.pages.at(-1)
@@ -398,6 +484,48 @@ function resolveAttach(dev) {
   const ops2 = createProject({ name: '运营活动 H5', allowedOrigins: [], createdAt: now() - 3 * DAY, policy: { approval: 'none', helpButton: 'off' } })
   createDevice(ops2.id, { platform: 'web', online: false, offlineFor: 26 * 3_600_000, pages: 0 })
 
+  // A larger, varied fleet across projects for the device-first home page (section 10.7): ~45 online.
+  const vip = createProject({
+    name: '会员中心',
+    allowedOrigins: ['https://vip.example.com'],
+    createdAt: now() - 7 * DAY,
+    policy: { maxLevel: 'advanced' },
+  })
+  const H5_ONLY = /MicroMessenger|AlipayClient|Lark\/|DingTalk|Version\/[\d.]+ Mobile\/\w+ Safari|Macintosh|Windows NT/
+  const spawn = (projectId, n, appName, versions) => {
+    for (let i = 0; i < n; i++) {
+      const [platform, ua] = pick(UA_POOL)
+      const r = rand()
+      createDevice(projectId, {
+        platform,
+        ua,
+        app: H5_ONLY.test(ua) || !appName ? null : { name: appName, version: pick(versions) },
+        control: r < 0.07 ? 'observe' : r < 0.1 ? 'agent' : 'none',
+        level: r < 0.04 ? 'observe' : 'interact',
+        help: r > 0.965,
+        pages: 1 + Math.floor(rand() * 2),
+        events: 6,
+        // skewed towards recent connections
+        onlineFor: Math.floor(rand() * rand() * 6 * 3_600_000) + 20_000,
+        userId: rand() < 0.8 ? `u_${10000 + Math.floor(rand() * 89999)}` : null,
+      })
+    }
+  }
+  spawn(demo.id, 22, '商城', ['5.12.0', '5.12.1', '5.11.3'])
+  spawn(vip.id, 10, '会员中心', ['3.4.0', '3.3.2'])
+  spawn(ops2.id, 6, null, [])
+  for (let i = 0; i < 14; i++) {
+    const [platform, ua] = pick(UA_POOL)
+    createDevice(pick([demo.id, vip.id, ops2.id]), { platform, ua, app: H5_ONLY.test(ua) ? null : undefined, online: false, offlineFor: Math.floor(rand() * 6 * DAY), events: 4 })
+  }
+  // The device the docs' example prompts talk about.
+  const star = [...devices.values()].find((d) => d.projectId === demo.id && d.online && d.control === 'none' && !d.help && d.system.os === 'HarmonyOS')
+    ?? [...devices.values()].find((d) => d.projectId === demo.id && d.online && d.control === 'none' && !d.help && !d.pending)
+  if (star) {
+    star.code = 'GSJH-EV2J'
+    star.userId = 'u_66120'
+  }
+
   // ~30 days of fake audit history, oldest first.
   const devs = [...devices.values()].filter((d) => d.projectId === demo.id)
   const people = [owner, ops, support]
@@ -518,7 +646,7 @@ setInterval(() => {
     if (!p || p.disabled || t - firstPoll < 6000) continue
     integrationFirstPoll.delete(projectId)
     if ([...devices.values()].some((d) => d.projectId === projectId)) continue
-    const dev = createDevice(projectId, { platform: 'ios', pages: 1, events: 2, age: 0, userId: 'u_demo' })
+    const dev = createDevice(projectId, { platform: 'ios', pages: 1, events: 2, age: 0, onlineFor: 0, userId: 'u_demo' })
     dev.firstSeenAt = now()
   }
   for (const inv of deviceInvites.values()) {
@@ -528,7 +656,7 @@ setInterval(() => {
 }, 2000)
 
 function useInvite(inv) {
-  const dev = createDevice(inv.projectId, { platform: 'ios', help: true, pages: 1, events: 1, age: 0, userId: 'u_48210', invited: true })
+  const dev = createDevice(inv.projectId, { platform: 'ios', help: true, pages: 1, events: 1, age: 0, onlineFor: 0, userId: 'u_48210', invited: true })
   dev.firstSeenAt = now()
   inv.usedAt = now()
   inv.deviceId = dev.id
@@ -552,7 +680,7 @@ function sse(res, event, data) {
 }
 
 function broadcast(projectId, event, data) {
-  for (const c of streams) if (c.projectId === projectId) sse(c.res, event, data)
+  for (const c of streams) if (c.projectId === null || c.projectId === projectId) sse(c.res, event, data)
 }
 
 setInterval(() => {
@@ -565,6 +693,7 @@ function focusedLabel(dev) {
 
 function setOffline(dev) {
   dev.online = false
+  dev.onlineSince = null
   dev.pages = []
   dev.help = false
   dev.pending = null
@@ -578,6 +707,7 @@ function setOffline(dev) {
 function setOnline(dev) {
   dev.online = true
   dev.lastSeenAt = now()
+  dev.onlineSince = now()
   const page = makePage(dev, ++dev._cursor)
   page.connectedAt = now()
   dev.pages = [page]
@@ -594,14 +724,81 @@ function projectOut(p) {
 const publicFields = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('_')))
 
 function deviceOut(d) {
-  const { pages, timeline, ...rest } = publicFields(d)
+  const { pages, timeline, onlineSince, ...rest } = publicFields(d)
   const cur = pages.find((p) => p.focused) ?? pages.find((p) => p.visibility === 'visible') ?? null
-  return { ...rest, pages: pages.length, sdk: '0.1.0', currentPage: cur && { label: cur.label, url: cur.url, title: cur.title } }
+  return {
+    ...rest,
+    ...(d.online && onlineSince ? { onlineSince } : {}),
+    pages: pages.length,
+    sdk: '0.2.0',
+    currentPage: cur && { label: cur.label, url: cur.url, title: cur.title },
+  }
 }
 
 function deviceDetailOut(d) {
-  const rest = publicFields(d)
-  return { ...rest, sdk: '0.1.0', pages: d.pages.map((p) => ({ ...p, selected: p.focused && d.control !== 'none' })), timeline: d.timeline.slice(-100) }
+  const { onlineSince, ...rest } = publicFields(d)
+  return {
+    ...rest,
+    ...(d.online && onlineSince ? { onlineSince } : {}),
+    sdk: '0.2.0',
+    pages: d.pages.map((p) => ({ ...p, selected: p.focused && d.control !== 'none' })),
+    timeline: d.timeline.slice(-100),
+  }
+}
+
+/** GET /devices (section 10.7). */
+function listAllDevices(url) {
+  const q = url.searchParams
+  const status = q.get('status') === 'all' ? 'all' : 'online'
+  const project = q.get('project') ?? ''
+  const needle = (q.get('q') ?? '').trim().toLowerCase()
+  const page = Math.max(1, Number.parseInt(q.get('page') ?? '1', 10) || 1)
+  let pageSize = Number.parseInt(q.get('pageSize') ?? '20', 10) || 20
+  if (pageSize <= 0 || pageSize > 100) pageSize = 20
+  let list = [...devices.values()]
+  if (status === 'online') list = list.filter((d) => d.online)
+  if (project) list = list.filter((d) => d.projectId === project)
+  if (needle) {
+    const bare = needle.replaceAll('-', '')
+    list = list.filter((d) => {
+      const name = projects.get(d.projectId)?.name ?? ''
+      return (
+        d.id.toLowerCase().includes(needle) ||
+        (bare && d.code.replaceAll('-', '').toLowerCase().includes(bare)) ||
+        (d.userId ?? '').toLowerCase().includes(needle) ||
+        d.ua.toLowerCase().includes(needle) ||
+        d.system.label.toLowerCase().includes(needle) ||
+        name.toLowerCase().includes(needle)
+      )
+    })
+  }
+  list.sort(status === 'online' ? (a, b) => b.onlineSince - a.onlineSince || a.code.localeCompare(b.code) : (a, b) => b.firstSeenAt - a.firstSeenAt)
+  const total = list.length
+  const items = list.slice((page - 1) * pageSize, page * pageSize).map((d) => ({ ...deviceOut(d), projectName: projects.get(d.projectId)?.name ?? '' }))
+  return { devices: items, total, page, pageSize }
+}
+
+/** GET /status (section 10.7). */
+function gatewayStatus(host) {
+  const list = [...devices.values()]
+  const online = list.filter((d) => d.online)
+  const pages = online.reduce((n, d) => n + d.pages.length, 0)
+  return {
+    ok: true,
+    version: VERSION,
+    db: 'sqlite',
+    gatewayUrl: `http://${host}/v1`,
+    sdkVersion: SDK_VERSION,
+    startedAt,
+    uptimeSec: Math.floor((now() - startedAt) / 1000),
+    serverTime: now(),
+    onlineDevices: online.length,
+    totalDevices: list.length,
+    connectedPages: pages,
+    attachedAgents: online.filter((d) => d.control !== 'none').length,
+    wsConnections: pages + streams.size,
+    projects: projects.size,
+  }
 }
 
 const sortDevices = (a, b) =>
@@ -713,12 +910,13 @@ function inviteOut(inv) {
 }
 
 async function handleStream(req, res, url, user) {
-  const p = projects.get(url.searchParams.get('project') ?? '')
-  if (!p) return fail(res, 404, 'not_found', '项目不存在')
+  // Without `project`: every project's events (section 10.7).
+  const projectId = url.searchParams.get('project') || null
+  if (projectId && !projects.get(projectId)) return fail(res, 404, 'not_found', '项目不存在')
   if (sseDown) return fail(res, 503, 'unavailable', '实时推送暂不可用（mock）')
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' })
   res.write('retry: 3000\n\n')
-  const client = { res, projectId: p.id, userId: user.id }
+  const client = { res, projectId, userId: user.id }
   streams.add(client)
   req.on('close', () => streams.delete(client))
 }
@@ -789,6 +987,11 @@ async function handleApi(req, res, url) {
   await sleep(60 + Math.floor(Math.random() * 120))
 
   if (method === 'GET' && path === '/me') return send(res, 200, { id: user.id, email: user.email, name: user.name, role: user.role })
+  if (method === 'GET' && path === '/status') {
+    if (statusDown) return fail(res, 503, 'unavailable', '网关不可用（mock）')
+    return send(res, 200, gatewayStatus(host))
+  }
+  if (method === 'GET' && path === '/devices') return send(res, 200, listAllDevices(url))
   if (method === 'POST' && path === '/me/password') {
     const body = (await readBody(req)) ?? {}
     if (body.oldPassword !== user._password) return fail(res, 400, 'bad_password', '当前密码不正确')
@@ -1082,6 +1285,10 @@ export function startServer({ port = Number(process.env.PORT ?? 4180), distDir =
       if (url.pathname === '/v1/sdk.js' || url.pathname === `/v1/sdk/${SDK_VERSION}/sdk.js`) {
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Access-Control-Allow-Origin': '*' })
         return res.end(SDK_BODY)
+      }
+      if (url.pathname === '/__mock/status' && req.method === 'POST') {
+        statusDown = url.searchParams.get('down') === '1'
+        return send(res, 200, { statusDown })
       }
       if (url.pathname === '/__mock/sse' && req.method === 'POST') {
         sseDown = url.searchParams.get('down') === '1'

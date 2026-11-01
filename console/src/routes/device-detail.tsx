@@ -27,7 +27,7 @@ import {
   ZapIcon,
 } from 'lucide-react'
 import type * as React from 'react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { Callout } from '@/components/callout'
@@ -35,6 +35,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState } from '@/components/empty-state'
 import { LiveIndicator } from '@/components/live-indicator'
+import { DeviceSystemLabel, OsIcon, osKind } from '@/components/os-icon'
 import { InlineError } from '@/components/route-states'
 import {
   ControlBadge,
@@ -52,29 +53,35 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Skeleton } from '@/components/ui/skeleton'
 import { TestResultView } from '@/features/test-result'
 import { ApiError, api } from '@/lib/api'
-import { formatClock, formatDate, platformLabel, relativeTime, summarizeUA } from '@/lib/format'
+import { formatClock, formatDate, relativeTime } from '@/lib/format'
 import { levelMeta } from '@/lib/policy'
-import { deviceQuery } from '@/lib/queries'
-import { type StreamStatus, useProjectStream } from '@/lib/stream'
+import { deviceQuery, projectsQuery } from '@/lib/queries'
+import { type StreamStatus, useOrgStream } from '@/lib/stream'
 import type { DeviceDetail, Page, PendingApproval, TimelineEvent } from '@/lib/types'
+import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
+import { lastDevicesSearch } from '@/routes/devices'
 
-const route = getRouteApi('/auth/projects/$projectId/devices/$deviceId')
+const route = getRouteApi('/auth/devices/$deviceId')
 
 export function DeviceDetailPage() {
-  const { projectId, deviceId } = route.useParams()
-  const stream = useProjectStream(projectId)
+  const { deviceId } = route.useParams()
+  const { from } = route.useSearch()
+  const stream = useOrgStream()
   const device = useQuery(deviceQuery(deviceId, stream === 'live'))
+  const projects = useQuery(projectsQuery)
+  const fromProject = from ? projects.data?.find((p) => p.id === from) : undefined
 
-  const back = (
-    <Link
-      to="/projects/$projectId"
-      params={{ projectId }}
-      search={{ tab: 'devices' }}
-      className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-    >
+  const backClass = 'inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground'
+  const back = from ? (
+    <Link to="/projects/$projectId" params={{ projectId: from }} search={{ tab: 'devices' }} className={backClass}>
       <ChevronLeftIcon className="size-4" />
-      设备列表
+      {fromProject ? `${fromProject.name} · 设备` : '项目设备'}
+    </Link>
+  ) : (
+    <Link to="/" search={lastDevicesSearch} className={backClass}>
+      <ChevronLeftIcon className="size-4" />
+      全部设备
     </Link>
   )
 
@@ -121,15 +128,6 @@ export function DeviceDetailPage() {
   )
 }
 
-function useNow(intervalMs: number) {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), intervalMs)
-    return () => clearInterval(t)
-  }, [intervalMs])
-  return now
-}
-
 function PendingCallout({ pending }: { pending: PendingApproval }) {
   const now = useNow(1000)
   const left = Math.max(0, Math.ceil((pending.expiresAt - now) / 1000))
@@ -155,6 +153,8 @@ function PendingCallout({ pending }: { pending: PendingApproval }) {
 
 function DeviceHeader({ device: d, stream }: { device: DeviceDetail; stream: StreamStatus }) {
   const queryClient = useQueryClient()
+  const projects = useQuery(projectsQuery)
+  const projectName = projects.data?.find((p) => p.id === d.projectId)?.name
   const [testOpen, setTestOpen] = useState(false)
   const test = useMutation({ mutationFn: () => api.testDevice(d.id), meta: { silent: true } })
   const end = useMutation({
@@ -170,8 +170,9 @@ function DeviceHeader({ device: d, stream }: { device: DeviceDetail; stream: Str
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
+            <OsIcon kind={osKind(d.system, d.platform)} className="size-7 rounded-lg [&_svg]:size-[18px]" />
             <h1 className="font-mono text-2xl font-semibold tracking-wider">{d.code}</h1>
-            <CopyButton value={d.code} variant="ghost" toastLabel="设备码已复制" />
+            <CopyButton value={d.code} variant="ghost" ariaLabel="复制设备码" toastLabel="设备码已复制" />
             <OnlineBadge online={d.online} />
             {d.pending ? <PendingBadge pending={d.pending} /> : <ControlBadge state={d.control} agent={d.agent} />}
             {d.help && <HelpBadge />}
@@ -218,16 +219,44 @@ function DeviceHeader({ device: d, stream }: { device: DeviceDetail; stream: Str
 
       <Card className="py-4">
         <CardContent>
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3 lg:grid-cols-6">
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-4 text-sm md:grid-cols-4">
+            <div className="col-span-2 min-w-0">
+              <dt className="text-xs text-muted-foreground">设备 ID</dt>
+              <dd className="mt-0.5 flex items-center gap-1">
+                <span className="truncate font-mono text-[13px]" title={d.id}>
+                  {d.id}
+                </span>
+                <CopyButton value={d.id} variant="ghost" ariaLabel="复制设备 ID" toastLabel="设备 ID 已复制" />
+              </dd>
+            </div>
+            <div className="col-span-2 min-w-0">
+              <dt className="text-xs text-muted-foreground">系统</dt>
+              <dd className="mt-1">
+                <DeviceSystemLabel device={d} className="max-w-full" />
+              </dd>
+            </div>
             <Meta label="用户 ID" value={d.userId ?? '—'} mono={!!d.userId} />
-            <Meta label="平台" value={`${platformLabel(d.platform)} · ${summarizeUA(d.ua)}`} title={d.ua} />
-            <Meta label="App" value={d.app ? `${d.app.name} ${d.app.version}` : '—（H5 页面）'} />
+            <Meta label="App" value={d.app ? `${d.app.name} ${d.app.version}` : 'H5 页面'} />
+            <div className="min-w-0">
+              <dt className="text-xs text-muted-foreground">项目</dt>
+              <dd className="mt-0.5 truncate">
+                <Link to="/projects/$projectId" params={{ projectId: d.projectId }} className="hover:text-brand hover:underline">
+                  {projectName ?? d.projectId}
+                </Link>
+              </dd>
+            </div>
             <Meta
               label="接入级别"
               value={d.level && d.control !== 'none' ? `${levelMeta[d.level].label}（${d.level}）` : '未接入'}
             />
+            <Meta
+              label={d.online ? '本次上线' : '最近在线'}
+              value={d.online ? (d.onlineSince ? relativeTime(d.onlineSince) : '在线') : relativeTime(d.lastSeenAt)}
+              title={formatDate(d.online ? (d.onlineSince ?? d.lastSeenAt) : d.lastSeenAt)}
+            />
             <Meta label="首次上线" value={formatDate(d.firstSeenAt)} />
-            <Meta label="最近在线" value={d.online ? '在线' : relativeTime(d.lastSeenAt)} title={formatDate(d.lastSeenAt)} />
+            <Meta label="SDK 版本" value={d.sdk || '—'} mono />
+            <Meta label="页面" value={`${d.pages.length} 个`} />
           </dl>
         </CardContent>
       </Card>

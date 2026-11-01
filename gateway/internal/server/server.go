@@ -50,6 +50,7 @@ type Server struct {
 	log           *slog.Logger
 	pepper        string
 	sessionSecret string
+	started       time.Time
 
 	loginLimit *limiter
 	pageLimit  *limiter
@@ -63,7 +64,7 @@ type Server struct {
 }
 
 func New(ctx context.Context, cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, log: log, audit: make(chan store.AuditEvent, 1024),
+	s := &Server{cfg: cfg, store: st, log: log, audit: make(chan store.AuditEvent, 1024), started: time.Now(),
 		loginLimit: newLimiter(10, time.Minute), pageLimit: newLimiter(120, time.Minute)}
 	var err error
 	if s.pepper, err = st.Setting(ctx, "key_pepper", func() string { return ids.Secret(32) }); err != nil {

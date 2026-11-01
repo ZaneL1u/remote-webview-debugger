@@ -191,7 +191,9 @@ func describeDevice(d hub.DeviceView) string {
 	default:
 		parts = append(parts, "离线")
 	}
-	if d.Platform != "" {
+	if d.System.Label != "" {
+		parts = append(parts, d.System.Label)
+	} else if d.Platform != "" {
 		parts = append(parts, d.Platform)
 	}
 	if d.App != nil && d.App.Name != "" {

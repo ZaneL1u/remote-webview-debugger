@@ -13,7 +13,7 @@ export function NotFound() {
         icon={<CompassIcon />}
         title="页面不存在"
         description="链接可能已失效，或者你没有访问权限。"
-        action={<Button render={<Link to="/" />} variant="outline">返回项目列表</Button>}
+        action={<Button nativeButton={false} render={<Link to="/" />} variant="outline">返回设备列表</Button>}
       />
     </div>
   )
