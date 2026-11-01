@@ -16,7 +16,7 @@
       "@chobitsu/*": ["../packages/chobitsu/src/*"],
       "licia/*": ["./node_modules/licia/*"],
       "modern-screenshot": ["./node_modules/modern-screenshot"],
-      "devtools-protocol": ["../packages/chobitsu/node_modules/devtools-protocol", "../node_modules/devtools-protocol"]
+      "devtools-protocol": ["./node_modules/devtools-protocol"]
     }
   },
   "include": ["src/**/*.ts"]
