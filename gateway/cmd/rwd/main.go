@@ -14,12 +14,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/zaneliu/remote-webview-debugger/gateway/internal/hub"
 	"github.com/zaneliu/remote-webview-debugger/gateway/internal/server"
 	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
 )
@@ -62,14 +62,15 @@ func usage() {
   rwd mcp --gateway https://host/v1        (API key from RWD_API_KEY)
   rwd version
 
-environment: RWD_ADDR, RWD_DATA, RWD_PUBLIC_URL, RWD_TRUST_PROXY=1, RWD_ADMIN_PASSWORD, RWD_DEMO_DIR
+environment: RWD_ADDR, RWD_DATA or RWD_DATABASE_URL, RWD_PUBLIC_URL, RWD_TRUST_PROXY=1,
+             RWD_ADMIN_EMAIL, RWD_ADMIN_PASSWORD, RWD_METRICS_TOKEN, RWD_AUDIT_RETENTION_DAYS, RWD_DEMO_DIR
 `)
 }
 
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", env("RWD_ADDR", ":8080"), "listen address")
-	data := fs.String("data", env("RWD_DATA", "rwd.db"), "SQLite database path")
+	data := fs.String("data", env("RWD_DATABASE_URL", env("RWD_DATA", "rwd.db")), "SQLite file path, or a postgres:// URL (RWD_DATABASE_URL)")
 	public := fs.String("public-url", env("RWD_PUBLIC_URL", ""), "public gateway URL ending in /v1 (default: derived from requests)")
 	demo := fs.String("demo-dir", env("RWD_DEMO_DIR", ""), "serve this directory at /demo/ (optional)")
 	trust := fs.Bool("trust-proxy", env("RWD_TRUST_PROXY", "") == "1", "trust X-Forwarded-* headers (only behind a reverse proxy)")
@@ -85,9 +86,11 @@ func serve(args []string) error {
 	}
 	defer st.Close()
 
-	h := hub.New(st, log)
+	retention, _ := strconv.Atoi(os.Getenv("RWD_AUDIT_RETENTION_DAYS"))
 	srv, err := server.New(ctx, server.Config{PublicURL: *public, TrustProxy: *trust,
-		AdminPassword: os.Getenv("RWD_ADMIN_PASSWORD"), DemoDir: *demo, Version: version}, st, h, log)
+		AdminEmail: os.Getenv("RWD_ADMIN_EMAIL"), AdminPassword: os.Getenv("RWD_ADMIN_PASSWORD"),
+		MetricsToken: os.Getenv("RWD_METRICS_TOKEN"), AuditRetentionDays: retention,
+		DemoDir: *demo, Version: version}, st, log)
 	if err != nil {
 		return err
 	}

@@ -10,11 +10,15 @@ import {
   CompassIcon,
   CrosshairIcon,
   HandIcon,
+  HourglassIcon,
   LifeBuoyIcon,
   LoaderCircleIcon,
   MousePointerClickIcon,
   PlugIcon,
   PowerIcon,
+  QrCodeIcon,
+  ShieldCheckIcon,
+  ShieldXIcon,
   SmartphoneIcon,
   SquareTerminalIcon,
   UnplugIcon,
@@ -23,14 +27,24 @@ import {
   ZapIcon,
 } from 'lucide-react'
 import type * as React from 'react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
+import { Callout } from '@/components/callout'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState } from '@/components/empty-state'
+import { LiveIndicator } from '@/components/live-indicator'
 import { InlineError } from '@/components/route-states'
-import { ControlBadge, HelpBadge, OnlineBadge } from '@/components/status'
+import {
+  ControlBadge,
+  HelpBadge,
+  InvitedBadge,
+  LevelBadge,
+  OnlineBadge,
+  PendingBadge,
+  pendingAgentName,
+} from '@/components/status'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -39,15 +53,18 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { TestResultView } from '@/features/test-result'
 import { ApiError, api } from '@/lib/api'
 import { formatClock, formatDate, platformLabel, relativeTime, summarizeUA } from '@/lib/format'
+import { levelMeta } from '@/lib/policy'
 import { deviceQuery } from '@/lib/queries'
-import type { DeviceDetail, Page, TimelineEvent } from '@/lib/types'
+import { type StreamStatus, useProjectStream } from '@/lib/stream'
+import type { DeviceDetail, Page, PendingApproval, TimelineEvent } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 const route = getRouteApi('/auth/projects/$projectId/devices/$deviceId')
 
 export function DeviceDetailPage() {
   const { projectId, deviceId } = route.useParams()
-  const device = useQuery(deviceQuery(deviceId))
+  const stream = useProjectStream(projectId)
+  const device = useQuery(deviceQuery(deviceId, stream === 'live'))
 
   const back = (
     <Link
@@ -94,7 +111,8 @@ export function DeviceDetailPage() {
   return (
     <div className="space-y-5">
       {back}
-      <DeviceHeader device={d} />
+      <DeviceHeader device={d} stream={stream} />
+      {d.pending && <PendingCallout pending={d.pending} />}
       <div className="grid gap-5 lg:grid-cols-5">
         <PagesCard pages={d.pages} online={d.online} className="lg:col-span-2" />
         <TimelineCard events={d.timeline} className="lg:col-span-3" />
@@ -103,7 +121,39 @@ export function DeviceDetailPage() {
   )
 }
 
-function DeviceHeader({ device: d }: { device: DeviceDetail }) {
+function useNow(intervalMs: number) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), intervalMs)
+    return () => clearInterval(t)
+  }, [intervalMs])
+  return now
+}
+
+function PendingCallout({ pending }: { pending: PendingApproval }) {
+  const now = useNow(1000)
+  const left = Math.max(0, Math.ceil((pending.expiresAt - now) / 1000))
+  const agent = pendingAgentName(pending)
+  const requested = pending.levels.at(-1)
+  return (
+    <Callout tone="warning">
+      <p className="font-medium">
+        {pending.kind === 'confirm' ? `等待用户确认 ${agent} 的操作` : `${agent} 申请接入，等待用户在设备上确认`}
+      </p>
+      <p className="text-muted-foreground">
+        {requested && pending.kind !== 'confirm' && (
+          <>
+            申请级别：<span className="font-medium text-foreground">{levelMeta[requested].label}</span>（{requested}）。
+          </>
+        )}
+        {left > 0 ? `还剩 ${left} 秒，超时视为拒绝。` : '已超时，视为拒绝。'}
+        用户需要在设备上亲手点击「允许」，控制台无法代替用户确认。
+      </p>
+    </Callout>
+  )
+}
+
+function DeviceHeader({ device: d, stream }: { device: DeviceDetail; stream: StreamStatus }) {
   const queryClient = useQueryClient()
   const [testOpen, setTestOpen] = useState(false)
   const test = useMutation({ mutationFn: () => api.testDevice(d.id), meta: { silent: true } })
@@ -123,15 +173,20 @@ function DeviceHeader({ device: d }: { device: DeviceDetail }) {
             <h1 className="font-mono text-2xl font-semibold tracking-wider">{d.code}</h1>
             <CopyButton value={d.code} variant="ghost" toastLabel="设备码已复制" />
             <OnlineBadge online={d.online} />
-            <ControlBadge state={d.control} agent={d.agent} />
+            {d.pending ? <PendingBadge pending={d.pending} /> : <ControlBadge state={d.control} agent={d.agent} />}
             {d.help && <HelpBadge />}
+            {d.invited && <InvitedBadge />}
           </div>
-          {d.agent && d.control !== 'none' && (
-            <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-              <BotIcon className="size-4" />
-              接入方：<span className="text-foreground">{d.agent}</span>
-            </p>
-          )}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {d.agent && d.control !== 'none' && (
+              <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                <BotIcon className="size-4" />
+                接入方：<span className="text-foreground">{d.agent}</span>
+                {d.level && <LevelBadge level={d.level} />}
+              </p>
+            )}
+            <LiveIndicator status={stream} />
+          </div>
         </div>
         <div className="flex w-full gap-2 sm:w-auto">
           <Button
@@ -167,7 +222,10 @@ function DeviceHeader({ device: d }: { device: DeviceDetail }) {
             <Meta label="用户 ID" value={d.userId ?? '—'} mono={!!d.userId} />
             <Meta label="平台" value={`${platformLabel(d.platform)} · ${summarizeUA(d.ua)}`} title={d.ua} />
             <Meta label="App" value={d.app ? `${d.app.name} ${d.app.version}` : '—（H5 页面）'} />
-            <Meta label="页面数" value={String(d.pages.length)} />
+            <Meta
+              label="接入级别"
+              value={d.level && d.control !== 'none' ? `${levelMeta[d.level].label}（${d.level}）` : '未接入'}
+            />
             <Meta label="首次上线" value={formatDate(d.firstSeenAt)} />
             <Meta label="最近在线" value={d.online ? '在线' : relativeTime(d.lastSeenAt)} title={formatDate(d.lastSeenAt)} />
           </dl>
@@ -290,6 +348,12 @@ const kindMeta: Record<string, { icon: React.ReactNode; tone: string; label: str
   connect: { icon: <PlugIcon />, tone: 'text-success', label: '设备上线' },
   disconnect: { icon: <UnplugIcon />, tone: 'text-muted-foreground', label: '设备离线' },
   test: { icon: <ZapIcon />, tone: 'text-brand', label: '测试连接' },
+  // Phase 2 (sections 9.1-9.3). The contract does not list these kinds; unknown kinds still render generically.
+  invite: { icon: <QrCodeIcon />, tone: 'text-brand', label: '邀请接入' },
+  attach_request: { icon: <HourglassIcon />, tone: 'text-warning', label: '申请接入' },
+  approval: { icon: <ShieldCheckIcon />, tone: 'text-success', label: '用户批准' },
+  confirm: { icon: <ShieldCheckIcon />, tone: 'text-warning', label: '敏感操作确认' },
+  denied: { icon: <ShieldXIcon />, tone: 'text-destructive', label: '被拒绝' },
 }
 
 function TimelineCard({ events, className }: { events: TimelineEvent[]; className?: string }) {

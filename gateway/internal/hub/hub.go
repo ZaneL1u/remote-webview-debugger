@@ -59,6 +59,7 @@ type Event struct {
 
 type Page struct {
 	ID          string
+	resumeHash  string
 	Label       string
 	URL         string
 	Title       string
@@ -76,11 +77,16 @@ func (p *Page) Connected() bool { return p.conn != nil }
 type Device struct {
 	Key  string // projectID/deviceID
 	Info store.Device
+	hub  *Hub
 
 	Help         bool
 	SDK          string
+	Invited      bool
 	Control      string
+	Level        store.Level // granted to the attached agent
+	Pending      *Pending    // attach request waiting for the user
 	agent        *Agent
+	idle         time.Duration
 	lastInteract time.Time
 	polledAt     time.Time
 	pollConnect  bool
@@ -98,7 +104,12 @@ type Agent struct {
 	KeyID     string
 	Name      string
 	ProjectID string
+	KeyHint   string
+	MaxLevel  store.Level
 	Follow    bool
+	Level     store.Level
+
+	attachTimer *time.Timer
 
 	device *Device
 	pageID string
@@ -106,18 +117,52 @@ type Agent struct {
 	notes  []string
 }
 
+// Pending is an attach request shown to the user.
+type Pending struct {
+	Kind      string   `json:"kind"`
+	RequestID string   `json:"-"`
+	Agent     string   `json:"agent"`
+	KeyHint   string   `json:"keyHint,omitempty"`
+	Levels    []string `json:"levels"`
+	ExpiresAt int64    `json:"expiresAt"`
+	decision  chan *store.Level
+}
+
+type denial struct {
+	count int
+	until time.Time
+}
+
 type Hub struct {
 	mu      sync.Mutex
 	store   *store.Store
 	log     *slog.Logger
+	pepper  string
 	devices map[string]*Device
 	agents  map[string]*Agent
+	denials map[string]*denial // apiKeyID|deviceKey
+	enum    map[string]*denial // failed device lookups per API key
+
+	// Audit receives audit events (written asynchronously by the caller).
+	Audit func(store.AuditEvent)
+	subs  map[string]map[chan Update]struct{}
+	stats stats
 }
 
-func New(st *store.Store, log *slog.Logger) *Hub {
-	h := &Hub{store: st, log: log, devices: map[string]*Device{}, agents: map[string]*Agent{}}
+func New(st *store.Store, log *slog.Logger, pepper string) *Hub {
+	h := &Hub{store: st, log: log, pepper: pepper, devices: map[string]*Device{}, agents: map[string]*Agent{},
+		denials: map[string]*denial{}, enum: map[string]*denial{}, subs: map[string]map[chan Update]struct{}{},
+		Audit: func(store.AuditEvent) {}}
+	h.stats.rpc = map[string]*rpcStat{}
 	go h.loop()
 	return h
+}
+
+// record emits an audit event (h.mu may be held; Audit must not block).
+func (h *Hub) record(projectID, actorType, actorID, actorName, action, target, result string, detail map[string]any) {
+	pid := projectID
+	h.Audit(store.AuditEvent{ProjectID: &pid, ActorType: actorType, ActorID: actorID, ActorName: actorName,
+		Action: action, Target: target, Result: result, Detail: detail})
 }
 
 func deviceKey(projectID, deviceID string) string { return projectID + "/" + deviceID }
@@ -129,8 +174,12 @@ func (h *Hub) loop() {
 		h.mu.Lock()
 		now := time.Now()
 		for k, d := range h.devices {
-			if d.Control == ControlAgent && now.Sub(d.lastInteract) > agentIdle {
-				h.setControl(d, ControlObserve, "AI 空闲超过 2 分钟，回到仅查看")
+			idle := d.idle
+			if idle <= 0 {
+				idle = agentIdle
+			}
+			if d.Control == ControlAgent && now.Sub(d.lastInteract) > idle {
+				h.setControl(d, ControlObserve, fmt.Sprintf("AI 空闲超过 %d 分钟，回到仅查看", int(idle.Minutes())))
 			}
 			if !d.online() && d.agent == nil && now.Sub(time.UnixMilli(d.Info.LastSeen)) > deviceForget {
 				delete(h.devices, k)
@@ -166,7 +215,12 @@ func (d *Device) notify() {
 		close(d.changed)
 	}
 	d.changed = make(chan struct{})
+	if d.hub != nil {
+		d.hub.publish(d.Info.ProjectID, Update{Kind: "device", Device: ptr(viewOf(d.Info, d))})
+	}
 }
+
+func ptr[T any](v T) *T { return &v }
 
 func (d *Device) wait() <-chan struct{} {
 	if d.changed == nil {
@@ -181,6 +235,9 @@ func (d *Device) addEvent(page, kind, summary string) {
 	d.timeline = append(d.timeline, e)
 	if len(d.timeline) > timelineCap {
 		d.timeline = d.timeline[len(d.timeline)-timelineCap:]
+	}
+	if d.hub != nil {
+		d.hub.publish(d.Info.ProjectID, Update{Kind: "timeline", DeviceID: d.Info.DeviceID, Event: &e})
 	}
 	d.notify()
 }
@@ -227,11 +284,12 @@ func (d *Device) broadcast(msg any) {
 }
 
 func controlMsg(d *Device) map[string]any {
-	var agent any
+	var agent, level any
 	if d.agent != nil {
 		agent = map[string]string{"name": d.agent.Name}
+		level = d.Level
 	}
-	return map[string]any{"t": "control", "state": d.Control, "agent": agent}
+	return map[string]any{"t": "control", "state": d.Control, "agent": agent, "level": level}
 }
 
 func (h *Hub) setControl(d *Device, state, reason string) {
@@ -299,6 +357,9 @@ type DeviceView struct {
 	Help        bool           `json:"help"`
 	Control     string         `json:"control"`
 	Agent       any            `json:"agent"`
+	Level       any            `json:"level"`
+	PendingReq  *Pending       `json:"pending"`
+	Invited     bool           `json:"invited"`
 	Pages       int            `json:"pages"`
 	SDK         string         `json:"sdk"`
 	CurrentPage any            `json:"currentPage"`
@@ -325,7 +386,10 @@ func viewOf(info store.Device, d *Device) DeviceView {
 		}
 		if d.agent != nil {
 			v.Agent = d.agent.Name
+			v.Level = d.Level
 		}
+		v.PendingReq = d.Pending
+		v.Invited = d.Invited
 	}
 	return v
 }
@@ -456,7 +520,7 @@ func (h *Hub) device(info store.Device) *Device {
 	k := deviceKey(info.ProjectID, info.DeviceID)
 	d := h.devices[k]
 	if d == nil {
-		d = &Device{Key: k, Info: info, Control: ControlNone, pages: map[string]*Page{}}
+		d = &Device{Key: k, Info: info, hub: h, Control: ControlNone, pages: map[string]*Page{}}
 		h.devices[k] = d
 	} else {
 		d.Info = info
@@ -466,13 +530,13 @@ func (h *Hub) device(info store.Device) *Device {
 
 // --- agents ---
 
-func (h *Hub) agent(keyID, name, projectID string) *Agent {
+func (h *Hub) agent(keyID, name, projectID, keyHint string, maxLevel store.Level) *Agent {
 	a := h.agents[keyID]
 	if a == nil {
-		a = &Agent{KeyID: keyID, Name: name, ProjectID: projectID, Follow: true}
+		a = &Agent{KeyID: keyID, ProjectID: projectID, Follow: true}
 		h.agents[keyID] = a
 	}
-	a.Name = name
+	a.Name, a.KeyHint, a.MaxLevel = name, keyHint, maxLevel
 	return a
 }
 
@@ -493,9 +557,15 @@ func (h *Hub) detach(a *Agent, reason string) {
 	}
 	a.device, a.pageID = nil, ""
 	a.notes = append(a.notes, reason)
+	if a.attachTimer != nil {
+		a.attachTimer.Stop()
+		a.attachTimer = nil
+	}
 	if d.agent == a {
 		d.agent = nil
+		d.Level = ""
 		h.setControl(d, ControlNone, reason)
+		h.record(d.Info.ProjectID, "apikey", a.KeyID, a.Name, "attach.end", d.Info.Code, "ok", map[string]any{"reason": reason})
 	}
 }
 

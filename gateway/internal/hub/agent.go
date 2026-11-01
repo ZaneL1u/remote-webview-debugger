@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
+	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
 )
 
 // Session is what a tool call works with: the agent, its device and the page
@@ -19,27 +22,176 @@ type Session struct {
 }
 
 // Agent returns (and creates) the agent of an API key.
-func (h *Hub) Agent(keyID, name, projectID string) *Agent {
+func (h *Hub) Agent(keyID, name, projectID, keyHint string, maxLevel store.Level) *Agent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.agent(keyID, name, projectID)
+	return h.agent(keyID, name, projectID, keyHint, maxLevel)
 }
 
-// Connect attaches the agent to a device, replacing any other agent on it.
-func (h *Hub) Connect(ctx context.Context, a *Agent, ref string, follow bool) (DeviceView, []PageView, error) {
-	info, err := h.resolveDevice(ctx, a.ProjectID, ref)
-	if err != nil {
-		return DeviceView{}, nil, fmt.Errorf("找不到设备 %q（请确认设备码，或用 list_devices 查看在线设备）", ref)
-	}
+const (
+	approvalTimeout = 30 * time.Second
+	denyLimit       = 3
+	denyLockout     = 10 * time.Minute
+	enumLimit       = 5 // failed device lookups per minute per API key
+)
+
+// lookupFailed throttles guessing device codes with one API key.
+func (h *Hub) lookupFailed(keyID string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	e := h.enum[keyID]
+	if e == nil || time.Now().After(e.until) {
+		e = &denial{until: time.Now().Add(time.Minute)}
+		h.enum[keyID] = e
+	}
+	e.count++
+	if e.count > enumLimit {
+		return fmt.Errorf("设备码尝试次数过多，请 1 分钟后再试")
+	}
+	return nil
+}
+
+func (h *Hub) lookupBlocked(keyID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	e := h.enum[keyID]
+	return e != nil && time.Now().Before(e.until) && e.count > enumLimit
+}
+
+// Connect attaches the agent to a device at the requested level, asking the
+// user on the device first when the project requires it. It replaces any
+// other agent on the device.
+func (h *Hub) Connect(ctx context.Context, a *Agent, ref string, follow bool, want store.Level) (DeviceView, []PageView, error) {
+	if h.lookupBlocked(a.KeyID) {
+		return DeviceView{}, nil, fmt.Errorf("设备码尝试次数过多，请 1 分钟后再试")
+	}
+	info, err := h.resolveDevice(ctx, a.ProjectID, ref)
+	if err != nil {
+		if lerr := h.lookupFailed(a.KeyID); lerr != nil {
+			return DeviceView{}, nil, lerr
+		}
+		return DeviceView{}, nil, fmt.Errorf("找不到设备 %q（请确认设备码，或用 list_devices 查看在线设备）", ref)
+	}
+	project, err := h.store.Project(ctx, a.ProjectID)
+	if err != nil {
+		return DeviceView{}, nil, err
+	}
+	pol := project.Policy
+	if !want.Valid() {
+		want = store.LevelInteract
+	}
+	level := store.MinLevel(want, a.MaxLevel, pol.MaxLevel)
+
+	h.mu.Lock()
 	d := h.devices[deviceKey(info.ProjectID, info.DeviceID)]
 	if d == nil || d.connectedPages() == 0 {
 		if d != nil {
 			d.pollConnect = true
 		}
-		return viewOf(*info, d), nil, fmt.Errorf("设备 %s 当前不在线。可以用 wait_for_device 等它上线", info.Code)
+		v := viewOf(*info, d)
+		h.mu.Unlock()
+		return v, nil, fmt.Errorf("设备 %s 当前不在线。可以用 wait_for_device 等它上线", info.Code)
 	}
+	if d.agent == a {
+		// Already attached: only follow mode can change without asking again.
+		a.Follow = follow
+		v, pages := viewOf(d.Info, d), pagesOf(d)
+		h.mu.Unlock()
+		return v, pages, nil
+	}
+	if pol.MaxAgents > 0 {
+		n := 0
+		for _, other := range h.devices {
+			if other.Info.ProjectID == a.ProjectID && other.agent != nil && other != d {
+				n++
+			}
+		}
+		if n >= pol.MaxAgents {
+			h.mu.Unlock()
+			return DeviceView{}, nil, fmt.Errorf("项目同时接入的 AI 数量已达上限（%d）", pol.MaxAgents)
+		}
+	}
+
+	if pol.Approval == "prompt" {
+		dk := a.KeyID + "|" + d.Key
+		if dn := h.denials[dk]; dn != nil && dn.count >= denyLimit && time.Now().Before(dn.until) {
+			h.mu.Unlock()
+			return DeviceView{}, nil, fmt.Errorf("用户已多次拒绝接入，请 %d 分钟后再试", int(time.Until(dn.until).Minutes())+1)
+		}
+		if d.Pending != nil {
+			h.mu.Unlock()
+			return DeviceView{}, nil, fmt.Errorf("设备正在等待用户确认另一个接入请求，请稍后再试")
+		}
+		focus := d.focused()
+		if focus == nil {
+			h.mu.Unlock()
+			return DeviceView{}, nil, ErrDeviceGone
+		}
+		levels := []string{}
+		for _, l := range []store.Level{store.LevelObserve, store.LevelInteract, store.LevelAdvanced} {
+			if l.Rank() <= level.Rank() {
+				levels = append(levels, string(l))
+			}
+		}
+		pd := &Pending{Kind: "attach", RequestID: ids.ID(), Agent: a.Name, KeyHint: a.KeyHint, Levels: levels,
+			ExpiresAt: time.Now().Add(approvalTimeout).UnixMilli(), decision: make(chan *store.Level, 1)}
+		d.Pending = pd
+		focus.conn.push(attachRequestMsg(pd))
+		d.addEvent("", "agent", fmt.Sprintf("AI「%s」请求接入（%s），等待用户确认", a.Name, level))
+		h.record(a.ProjectID, "apikey", a.KeyID, a.Name, "attach.request", d.Info.Code, "ok", map[string]any{"level": level})
+		h.mu.Unlock()
+
+		var decided *store.Level
+		result := "timeout"
+		t := time.NewTimer(approvalTimeout)
+		select {
+		case decided = <-pd.decision:
+			result = "decided"
+		case <-t.C:
+		case <-ctx.Done():
+			result = "cancelled"
+		}
+		t.Stop()
+
+		h.mu.Lock()
+		if d.Pending == pd {
+			d.Pending = nil
+		}
+		if result != "decided" {
+			d.broadcast(map[string]any{"t": "attach_cancel", "requestId": pd.RequestID})
+		}
+		d.notify()
+		switch {
+		case result == "timeout" || result == "cancelled":
+			d.addEvent("", "agent", "用户没有响应接入请求")
+			h.record(a.ProjectID, "apikey", a.KeyID, a.Name, "attach.timeout", d.Info.Code, "denied", nil)
+			h.mu.Unlock()
+			return DeviceView{}, nil, fmt.Errorf("用户 30 秒内没有确认接入请求")
+		case decided == nil:
+			dn := h.denials[dk]
+			if dn == nil || time.Now().After(dn.until) {
+				dn = &denial{until: time.Now().Add(denyLockout)} // counting window
+				h.denials[dk] = dn
+			}
+			dn.count++
+			if dn.count >= denyLimit {
+				dn.until = time.Now().Add(denyLockout)
+			}
+			d.addEvent("", "agent", fmt.Sprintf("用户拒绝了 AI「%s」的接入请求", a.Name))
+			h.record(a.ProjectID, "apikey", a.KeyID, a.Name, "attach.deny", d.Info.Code, "denied", nil)
+			h.mu.Unlock()
+			return DeviceView{}, nil, fmt.Errorf("用户拒绝了接入请求")
+		}
+		delete(h.denials, dk)
+		level = store.MinLevel(level, *decided)
+		h.record(a.ProjectID, "apikey", a.KeyID, a.Name, "attach.approve", d.Info.Code, "ok", map[string]any{"level": level})
+		if d.connectedPages() == 0 {
+			h.mu.Unlock()
+			return DeviceView{}, nil, ErrDeviceGone
+		}
+	}
+	defer h.mu.Unlock()
+
 	if a.device != nil && a.device != d {
 		h.detach(a, "AI 切换到其他设备")
 	}
@@ -49,16 +201,31 @@ func (h *Hub) Connect(ctx context.Context, a *Agent, ref string, follow bool) (D
 	}
 	a.Follow = follow
 	a.device = d
+	a.Level = level
 	a.notes = nil
 	if f := d.focused(); f != nil {
 		a.pageID = f.ID
 	}
 	d.agent = a
+	d.Level = level
+	d.idle = time.Duration(pol.AgentIdleMinutes) * time.Minute
 	if d.Help {
 		d.Help = false
 		d.broadcast(map[string]any{"t": "help", "on": false})
 	}
-	d.addEvent("", "agent", fmt.Sprintf("AI「%s」已接入", a.Name))
+	if a.attachTimer != nil {
+		a.attachTimer.Stop()
+	}
+	maxDur := time.Duration(pol.AttachMaxMinutes) * time.Minute
+	a.attachTimer = time.AfterFunc(maxDur, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if a.device == d {
+			h.detach(a, fmt.Sprintf("接入已达最长时长（%d 分钟），已自动断开", pol.AttachMaxMinutes))
+		}
+	})
+	d.addEvent("", "agent", fmt.Sprintf("AI「%s」已接入（%s）", a.Name, level))
+	h.record(a.ProjectID, "apikey", a.KeyID, a.Name, "attach.start", d.Info.Code, "ok", map[string]any{"level": level})
 	if d.Control == ControlNone {
 		d.Control = "" // force a broadcast in setControl
 		h.setControl(d, ControlObserve, "")
@@ -373,4 +540,34 @@ func (h *Hub) LabelOf(a *Agent, pageID string) string {
 		return ""
 	}
 	return a.device.label(pageID)
+}
+
+// WaitEvent waits for the next timeline event (after the call starts) that
+// matches kind and page label; empty filters match anything.
+func (h *Hub) WaitEvent(ctx context.Context, a *Agent, kind, page string) (*Event, error) {
+	h.mu.Lock()
+	d := a.device
+	if d == nil {
+		h.mu.Unlock()
+		return nil, ErrNoDevice
+	}
+	start := d.seq
+	h.mu.Unlock()
+	for {
+		h.mu.Lock()
+		for _, e := range d.timeline {
+			if e.Seq > start && (kind == "" || e.Kind == kind) && (page == "" || e.Page == page) {
+				ev := e
+				h.mu.Unlock()
+				return &ev, nil
+			}
+		}
+		ch := d.wait()
+		h.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("等待超时，没有出现符合条件的事件")
+		}
+	}
 }

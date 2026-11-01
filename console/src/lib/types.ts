@@ -1,0 +1,182 @@
+// Mirrors docs/protocol.md sections 4 and 7-12. Timestamps are milliseconds since epoch.
+// Phase 2 fields are optional on the wire (a phase 1 gateway omits them), so they are optional here too.
+
+export type ControlState = 'none' | 'observe' | 'agent' | 'user'
+
+export type Level = 'observe' | 'interact' | 'advanced'
+
+export type Role = 'owner' | 'admin' | 'member'
+
+export type Me = { id: string; email: string; name: string; role: Role }
+
+export type MaskPattern = { name: string; regex: string }
+
+export type HelpButtonMode = 'off' | 'all' | 'listed'
+
+export type Policy = {
+  approval: 'none' | 'prompt'
+  maxLevel: Level
+  maskSelectors: string[]
+  maskPatterns: MaskPattern[]
+  confirmSelectors: string[]
+  helpButton: HelpButtonMode
+  helpUsers: string[]
+  agentIdleMinutes: number
+  attachMaxMinutes: number
+  maxOnlineDevices: number
+  maxAgents: number
+}
+
+export type Project = {
+  id: string
+  name: string
+  appKey: string
+  allowedOrigins: string[]
+  disabled: boolean
+  createdAt: number
+  onlineDevices: number
+  totalDevices: number
+  policy?: Partial<Policy>
+  /** H5 page that device invite links open; may be empty. */
+  inviteUrl?: string
+}
+
+export type ProjectPatch = Partial<Pick<Project, 'name' | 'allowedOrigins' | 'disabled' | 'inviteUrl'>> & {
+  policy?: Partial<Policy>
+}
+
+export type ApiKey = {
+  id: string
+  projectId: string
+  name: string
+  prefix: string
+  createdAt: number
+  lastUsedAt: number | null
+  revokedAt: number | null
+  maxLevel?: Level
+  expiresAt?: number | null
+  ipAllowlist?: string[]
+}
+
+export type CreatedApiKey = ApiKey & { key: string }
+
+export type CreateKeyInput = { name: string; maxLevel: Level; expiresInDays: number; ipAllowlist: string[] }
+
+export type Device = {
+  id: string
+  code: string
+  projectId: string
+  userId: string | null
+  platform: string
+  ua: string
+  app: { name: string; version: string } | null
+  online: boolean
+  help: boolean
+  control: ControlState
+  agent: string | null
+  pages: number
+  /** SDK version reported by the device's pages. */
+  sdk: string
+  /** The user's foreground page, if any page is connected. */
+  currentPage: { label: string; url: string; title: string } | null
+  firstSeenAt: number
+  lastSeenAt: number
+  /** Effective level of the current attach. */
+  level?: Level | null
+  /** An agent is waiting for the user to approve on the device. */
+  pending?: PendingApproval | null
+  /** The device came online through a device invite link. */
+  invited?: boolean
+}
+
+export type PendingApproval = { kind: string; agent: string | { name: string; keyHint?: string }; levels: Level[]; expiresAt: number }
+
+export type Integration = {
+  appKey: string
+  gatewayUrl: string
+  sdkUrl: string
+  firstSeenAt: number | null
+  onlineDevices: number
+  lastDevice: Device | null
+}
+
+export type Page = {
+  id: string
+  label: string
+  url: string
+  title: string
+  visibility: 'visible' | 'hidden'
+  /** The page the user is most likely looking at (connected, foreground, most recent). */
+  focused: boolean
+  /** The page the agent is currently working on. */
+  selected: boolean
+  openerLabel: string | null
+  connectedAt: number
+}
+
+export type TimelineEvent = { at: number; page: string | null; kind: string; summary: string }
+
+export type DeviceDetail = Omit<Device, 'pages'> & { pages: Page[]; timeline: TimelineEvent[] }
+
+export type DeviceStatusFilter = 'online' | 'waiting' | 'all'
+
+export type TestResult = {
+  ok: boolean
+  latencyMs?: number
+  page?: { label: string; url: string; title: string }
+  snapshot?: string
+  // The contract only says `error?`; accept either a plain string or the standard error object.
+  error?: string | { code?: string; message?: string }
+}
+
+export type GatewayConfig = { gatewayUrl: string; version: string; sdkVersion?: string; sdkIntegrity?: string }
+
+export type Member = {
+  id: string
+  email: string
+  name: string
+  role: Role
+  disabled: boolean
+  /** Has not accepted the invite yet. */
+  pending: boolean
+  createdAt: number
+  lastLoginAt: number | null
+}
+
+export type CreatedMember = Member & { inviteUrl: string }
+
+export type DeviceInvite = {
+  id: string
+  note: string
+  link: string
+  expiresAt: number
+  usedAt: number | null
+  deviceId: string | null
+  createdBy: string
+}
+
+export type AuditResult = 'ok' | 'denied' | 'error'
+
+export type AuditEvent = {
+  id: number
+  at: number
+  projectId: string | null
+  actorType: 'member' | 'apikey' | 'device' | 'system'
+  actorId: string
+  actorName: string
+  action: string
+  target: string
+  result: AuditResult
+  detail: Record<string, unknown>
+}
+
+export type AuditFilters = {
+  project?: string
+  device?: string
+  actor?: string
+  action?: string
+  from?: number
+  to?: number
+}
+
+export type AuditPage = { events: AuditEvent[]; nextBefore: number | null }

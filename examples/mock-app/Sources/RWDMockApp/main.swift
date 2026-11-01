@@ -1,18 +1,30 @@
 // A phone-sized macOS "app" that behaves like an iOS app built on WKWebView:
 // a native navigation bar, a stack of WebViews (links with target=_blank and
 // window.open push a new WebView, like pushing a view controller), a native
-// help button, a consent dialog before remote debugging, and native
-// takeover / hand back / end buttons. All remote-debugging work happens in
-// RWDNative.swift.
+// help button, a consent dialog before remote debugging, native
+// takeover / hand back / end buttons, and native dialogs for AI attach
+// requests and sensitive-action confirmations. All remote-debugging work
+// happens in RWDNative.swift.
 //
 //   RWDMockApp [--gateway https://host/v1] [--key rwd_pk_…] [--user id]
 //              [--start-url URL] [--consent] [--snapshot /tmp/x.png]
+//              [--auto-decide interact|observe|advanced|deny]
 //
 // Debug hooks for automated checks: SIGUSR1 writes a picture of the window to
-// --snapshot; SIGUSR2 presses the native takeover / hand back button.
+// --snapshot; SIGUSR2 presses the native takeover / hand back button;
+// --auto-decide answers attach / confirm dialogs through the same nativeDecide
+// path a tap would take (testing only: a real app always asks the user).
 
 import AppKit
 import WebKit
+
+private func levelName(_ level: String) -> String {
+    switch level {
+    case "observe": return "仅查看"
+    case "advanced": return "高级（可执行脚本、读取存储）"
+    default: return "查看并操作"
+    }
+}
 
 private let iPhoneUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 RWDMockApp/1.0"
 private let defaultGateway = "https://remote-webview-debugger.hulk.loki.zaneliu.me/v1"
@@ -24,6 +36,7 @@ struct Options {
     var startURL: String?
     var consent = false
     var snapshot = "/tmp/rwd-mock-app.png"
+    var autoDecide: String?
 
     static func parse() -> Options {
         var o = Options()
@@ -36,6 +49,7 @@ struct Options {
             case "--start-url": o.startURL = it.next()
             case "--consent": o.consent = true
             case "--snapshot": o.snapshot = it.next() ?? o.snapshot
+            case "--auto-decide": o.autoDecide = it.next()
             default: break
             }
         }
@@ -62,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var titleObservers: [NSKeyValueObservation] = []
     let baseConfiguration = WKWebViewConfiguration()
     var signalSources: [DispatchSourceSignal] = []
+    var pendingAlert: (alert: NSAlert, requestId: String, timer: Timer)?
 
     // MARK: settings
 
@@ -92,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         buildMenu()
         buildWindow()
         rwd.onState = { [weak self] _ in self?.render() }
+        rwd.onPending = { [weak self] p in self?.presentPending(p) }
         installSignals()
 
         rwd.install(into: baseConfiguration)
@@ -254,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let locked = s.control == "agent"
         backButton.isEnabled = !locked && (stack.count > 1 || stack.last?.canGoBack == true)
         helpButton.isEnabled = !locked && rwd.enabled
+        helpButton.isHidden = s.helpButton == false // the project turned help off for this user
         helpButton.title = s.help ? "求助中" : "求助"
         var text: String
         var color = NSColor.secondaryLabelColor
@@ -261,11 +278,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             text = "远程排查未开启（⋯ 菜单里开启）"
         } else {
             let code = s.deviceCode ?? "…"
+            let level = s.level.map { "（\(levelName($0))）" } ?? ""
             switch s.control {
-            case "observe": text = "AI 正在查看 · \(code)"; color = .systemGreen
+            case "observe": text = "AI 已接入\(level) · \(code)"; color = .systemGreen
             case "agent": text = "AI 正在操作，已锁定 · \(code)"; color = .systemBlue
             case "user": text = "你已接管，AI 暂停 · \(code)"; color = .systemOrange
-            default: text = (s.link == "online" ? "远程排查已开启 · 设备码 " : "连接中 · ") + code
+            default:
+                switch s.link {
+                case "online": text = "远程排查已开启 · 设备码 " + code
+                case "rejected": text = "设备校验失败，稍后重试"; color = .systemRed
+                case "quota": text = "在线设备已达项目上限，稍后重试"; color = .systemOrange
+                default: text = "连接中 · " + code
+                }
             }
         }
         statusLabel.stringValue = text
@@ -275,6 +299,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         primaryButton.isHidden = !active || s.control == "observe"
         endButton.isHidden = !active
         primaryButton.title = s.control == "user" ? "交还 AI" : "接管"
+    }
+
+    // MARK: attach approval / sensitive-action confirmation
+
+    func presentPending(_ p: RWDNative.Pending?) {
+        if let open = pendingAlert, open.requestId != p?.requestId {
+            // Answered elsewhere, cancelled by the gateway, or replaced.
+            open.timer.invalidate()
+            pendingAlert = nil
+            if let sheet = window.attachedSheet, sheet == open.alert.window { window.endSheet(sheet, returnCode: .cancel) }
+        }
+        guard let p, pendingAlert == nil else { return }
+        if let auto = options.autoDecide {
+            let value: String? = auto == "deny" ? nil : (p.kind == "confirm" ? "allow" : auto)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.rwd.decide(p.requestId, value) }
+            return
+        }
+        let a = NSAlert()
+        var levelPicker: NSPopUpButton?
+        if p.kind == "confirm" {
+            a.messageText = "AI 想要\(p.action)"
+            a.informativeText = "这一步可能产生实际影响（如提交订单、付款），确认由你来决定。30 秒内不处理视为拒绝。"
+        } else {
+            let key = p.keyHint.map { "（Key \($0)）" } ?? ""
+            a.messageText = "「\(p.agentName)」请求远程查看这个页面"
+            a.informativeText = "\(key)允许后它能看到页面内容（敏感信息已遮盖），并可按所选权限操作。你随时可以接管或结束。"
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+            for l in p.levels { picker.addItem(withTitle: levelName(l)); picker.lastItem?.representedObject = l }
+            picker.selectItem(at: max(0, p.levels.count - 1))
+            a.accessoryView = picker
+            levelPicker = picker
+        }
+        a.addButton(withTitle: "允许")
+        a.addButton(withTitle: "拒绝")
+        let id = p.requestId
+        let timer = Timer.scheduledTimer(withTimeInterval: max(1, p.expiresAt.timeIntervalSinceNow), repeats: false) { [weak self] _ in
+            // The gateway times the request out and cancels it; only close the dialog.
+            guard let self, let open = self.pendingAlert, open.requestId == id else { return }
+            self.pendingAlert = nil
+            if let sheet = self.window.attachedSheet { self.window.endSheet(sheet, returnCode: .cancel) }
+        }
+        pendingAlert = (a, id, timer)
+        NSApp.activate(ignoringOtherApps: true)
+        a.beginSheetModal(for: window) { [weak self] response in
+            guard let self, let open = self.pendingAlert, open.requestId == id else { return }
+            open.timer.invalidate()
+            self.pendingAlert = nil
+            guard response == .alertFirstButtonReturn else {
+                if response == .alertSecondButtonReturn { self.rwd.decide(id, nil) }
+                return
+            }
+            self.rwd.decide(id, p.kind == "confirm" ? "allow" : levelPicker?.selectedItem?.representedObject as? String)
+        }
     }
 
     @objc func goBack() {

@@ -11,6 +11,10 @@
 | 右上角「求助」 | `RemoteWebviewDebugger.help()`，控制台和 agent 里显示求助中 |
 | 关于本机 | 设备码；deviceId 存在 App 里，跨域名、跨 WebView 不变 |
 | 截图 | 原生截图桥，agent 拿到的是真实像素 |
+| AI 请求接入时弹原生对话框，可选「仅查看 / 查看并操作 / 高级」 | 二期接入审批：`nativeApproval:true` + `status().pending` + `nativeDecide` |
+| 点「提交订单」前弹原生确认 | 二期敏感操作确认（`data-rwd-confirm` / 项目 `confirmSelectors`） |
+| 第一次连上后保存设备令牌，注入到之后的每个 WebView | 二期 deviceToken：只有这台设备能用自己的设备码（localStorage 按域名隔离，所以由 App 保管） |
+| 项目关闭求助时隐藏「求助」按钮 | 二期远程配置 `status().config.helpButton` |
 
 `Sources/RWDMockApp/RWDNative.swift` 就是真实 iOS App 要用的那部分代码（同时支持 iOS 和 macOS 编译）；`main.swift` 只是模拟 App 的外壳。
 
@@ -25,7 +29,7 @@ open examples/mock-app/build/RWDMockApp.app
 
 第一次打开会弹「设置网关与接入 Key」：
 
-1. 打开控制台 <https://remote-webview-debugger.hulk.loki.zaneliu.me/>，用管理员密码登录（`ssh hulk "grep RWD_ADMIN_PASSWORD ~/rwd-platform/.env"`）。
+1. 打开控制台 <https://remote-webview-debugger.hulk.loki.zaneliu.me/>，用管理员账号登录（账号 `admin`，密码见 hulk 上 `~/rwd-platform/.env` 的 `RWD_ADMIN_PASSWORD`）。
 2. 新建项目，复制「接入 Key」（`rwd_pk_…`）填进 App；网关地址保持默认。
 3. 在 App 右上角 ⋯ →「开启远程排查…」，同意授权。状态条会显示设备码，控制台「接入验证」里能看到设备上线。
 
@@ -39,12 +43,13 @@ open examples/mock-app/build/RWDMockApp.app
 - 「在商品详情页选礼盒装后下单，复现问题并找出根因」
 - 「打开活动页领一张优惠券，然后回到列表页」
 
-在你点 App 里的「接管」时，Claude 的操作会被拒绝并等待；点「交还 AI」后它会继续。
+新项目默认需要审批：Claude 连接设备时 App 会弹原生对话框，允许后才能看到页面。在你点 App 里的「接管」时，Claude 的操作会被拒绝并等待；点「交还 AI」后它会继续。
 
 ## 调试钩子（自动化测试用）
 
 - `kill -USR1 $(pgrep -x RWDMockApp)`：把窗口画面（原生外壳 + WebView 真实像素）写到 `--snapshot` 指定的文件（默认 `/tmp/rwd-mock-app.png`）。
 - `kill -USR2 $(pgrep -x RWDMockApp)`：按一下原生的「接管 / 交还 AI」按钮。
+- `--auto-decide interact|observe|advanced|deny`：接入审批和敏感操作确认不弹框，0.3 秒后按给定值调用 `nativeDecide`（和点按钮走同一条路径）。**只用于测试**，真实 App 必须让用户自己选。
 
 ## 已知差异
 

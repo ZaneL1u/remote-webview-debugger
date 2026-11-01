@@ -1,41 +1,78 @@
 package server
 
 import (
+	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zaneliu/remote-webview-debugger/gateway/internal/hub"
+	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
 	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
 )
 
 type fixture struct {
-	t      *testing.T
-	srv    *httptest.Server
-	appKey string
-	apiKey string
-	keyID  string
+	t       *testing.T
+	s       *Server
+	st      *store.Store
+	srv     *httptest.Server
+	project *store.Project
+	appKey  string
+	apiKey  string
+	keyID   string
+
+	mu          sync.Mutex
+	deviceToken map[string]string // deviceId -> token, like localStorage
 }
 
-func setup(t *testing.T) *fixture {
-	t.Helper()
-	ctx := context.Background()
+// openStore uses Postgres when RWD_TEST_DATABASE_URL is set (each test gets
+// a fresh schema), SQLite otherwise.
+func openStore(t *testing.T) *store.Store {
+	if dsn := os.Getenv("RWD_TEST_DATABASE_URL"); dsn != "" {
+		schema := "t_" + strings.ToLower(ids.Secret(6))
+		admin, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { admin.Exec("DROP SCHEMA " + schema + " CASCADE"); admin.Close() })
+		st, err := store.Open(dsn + "&search_path=" + schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		return st
+	}
 	st, err := store.Open(filepath.Join(t.TempDir(), "rwd.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func setup(t *testing.T, policy string) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	st := openStore(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	s, err := New(ctx, Config{AdminPassword: "pw", Version: "test"}, st, hub.New(st, log), log)
+	s, err := New(ctx, Config{AdminEmail: "owner@test", AdminPassword: "password1", Version: "test"}, st, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,41 +80,73 @@ func setup(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	k, plain, err := st.CreateAPIKey(ctx, s.pepper, p.ID, "bot")
+	if policy != "" {
+		raw := json.RawMessage(policy)
+		if p, err = st.UpdateProject(ctx, p.ID, store.ProjectPatch{Policy: &raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k, plain, err := st.CreateAPIKey(ctx, s.pepper, p.ID, store.NewKey{Name: "bot", MaxLevel: store.LevelAdvanced})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return &fixture{t: t, srv: srv, appKey: p.AppKey, apiKey: plain, keyID: k.ID}
+	return &fixture{t: t, s: s, st: st, srv: srv, project: p, appKey: p.AppKey, apiKey: plain, keyID: k.ID, deviceToken: map[string]string{}}
 }
 
 // fakePage speaks the page side of the protocol and answers RPCs.
 type fakePage struct {
 	ws       *websocket.Conn
 	welcome  map[string]any
-	controls chan string
-	methods  chan string
+	controls chan map[string]any
+	requests chan map[string]any
+	closed   chan websocket.StatusCode
+	decide   func(req map[string]any) any // attach_request -> level (string) or nil
 }
 
-func (f *fixture) page(pageID, url, title, opener string) *fakePage {
+type pageOpts struct {
+	device, pageID, url, title, opener, resume, invite string
+	noToken                                            bool
+	decide                                             func(map[string]any) any
+}
+
+func approveAs(level string) func(map[string]any) any {
+	return func(map[string]any) any { return level }
+}
+
+func (f *fixture) page(o pageOpts) *fakePage {
 	f.t.Helper()
+	if o.device == "" {
+		o.device = "dev-1"
+	}
+	if o.url == "" {
+		o.url = "https://shop.test/" + o.pageID
+	}
 	ctx := context.Background()
 	ws, _, err := websocket.Dial(ctx, strings.Replace(f.srv.URL, "http", "ws", 1)+"/v1/page?key="+f.appKey, nil)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	f.t.Cleanup(func() { ws.CloseNow() })
-	hello, _ := json.Marshal(map[string]any{"t": "hello", "v": 1, "deviceId": "dev-1", "pageId": pageID, "openerId": opener,
-		"userId": "u1", "page": map[string]string{"url": url, "title": title, "visibility": "visible"},
-		"device": map[string]any{"platform": "ios", "ua": "test"}})
+	f.mu.Lock()
+	token := f.deviceToken[o.device]
+	f.mu.Unlock()
+	if o.noToken {
+		token = ""
+	}
+	hello, _ := json.Marshal(map[string]any{"t": "hello", "v": 1, "deviceId": o.device, "pageId": o.pageID, "openerId": o.opener,
+		"userId": "u1", "page": map[string]string{"url": o.url, "title": o.title, "visibility": "visible"},
+		"device": map[string]any{"platform": "ios", "ua": "test"}, "deviceToken": token, "resume": o.resume, "invite": o.invite})
 	ws.Write(ctx, websocket.MessageText, hello)
-	p := &fakePage{ws: ws, controls: make(chan string, 16), methods: make(chan string, 64)}
+	p := &fakePage{ws: ws, controls: make(chan map[string]any, 16), requests: make(chan map[string]any, 4),
+		closed: make(chan websocket.StatusCode, 1), decide: o.decide}
 	ready := make(chan struct{})
 	go func() {
 		for {
 			_, data, err := ws.Read(ctx)
 			if err != nil {
+				p.closed <- websocket.CloseStatus(err)
 				return
 			}
 			var m map[string]any
@@ -85,15 +154,28 @@ func (f *fixture) page(pageID, url, title, opener string) *fakePage {
 			switch {
 			case m["t"] == "welcome":
 				p.welcome = m
+				if tok, ok := m["deviceToken"].(string); ok {
+					f.mu.Lock()
+					f.deviceToken[o.device] = tok
+					f.mu.Unlock()
+				}
 				close(ready)
 			case m["t"] == "control":
-				p.controls <- m["state"].(string)
+				p.controls <- m
+			case m["t"] == "attach_request":
+				select {
+				case p.requests <- m:
+				default:
+				}
+				if p.decide != nil {
+					b, _ := json.Marshal(map[string]any{"t": "attach_decision", "requestId": m["requestId"], "level": p.decide(m)})
+					ws.Write(ctx, websocket.MessageText, b)
+				}
 			case m["method"] != nil:
 				method := m["method"].(string)
-				p.methods <- method
 				result := map[string]any{}
 				if method == "rwd.snapshot" {
-					result = map[string]any{"url": url, "title": title, "snapshot": `- button "提交" [ref=e1]`}
+					result = map[string]any{"url": o.url, "title": o.title, "snapshot": `- button "提交" [ref=e1]`}
 				}
 				b, _ := json.Marshal(map[string]any{"id": m["id"], "result": result})
 				ws.Write(ctx, websocket.MessageText, b)
@@ -102,6 +184,9 @@ func (f *fixture) page(pageID, url, title, opener string) *fakePage {
 	}()
 	select {
 	case <-ready:
+	case code := <-p.closed:
+		p.closed <- code
+		return p
 	case <-time.After(2 * time.Second):
 		f.t.Fatal("no welcome")
 	}
@@ -115,6 +200,17 @@ func (p *fakePage) send(t *testing.T, v any) {
 	}
 }
 
+func (p *fakePage) closeCode(t *testing.T) websocket.StatusCode {
+	t.Helper()
+	select {
+	case c := <-p.closed:
+		return c
+	case <-time.After(2 * time.Second):
+		t.Fatal("connection not closed")
+	}
+	return 0
+}
+
 type bearerRT struct{ token string }
 
 func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -123,16 +219,23 @@ func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func (f *fixture) mcp() *mcp.ClientSession {
-	f.t.Helper()
+func (f *fixture) mcpWith(key string) (*mcp.ClientSession, error) {
 	c := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
 	sess, err := c.Connect(context.Background(), &mcp.StreamableClientTransport{
-		Endpoint: f.srv.URL + "/v1/mcp", HTTPClient: &http.Client{Transport: bearerRT{f.apiKey}},
+		Endpoint: f.srv.URL + "/v1/mcp", HTTPClient: &http.Client{Transport: bearerRT{key}},
 	}, nil)
+	if err == nil {
+		f.t.Cleanup(func() { sess.Close() })
+	}
+	return sess, err
+}
+
+func (f *fixture) mcp() *mcp.ClientSession {
+	f.t.Helper()
+	sess, err := f.mcpWith(f.apiKey)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.t.Cleanup(func() { sess.Close() })
 	return sess
 }
 
@@ -151,53 +254,100 @@ func callText(t *testing.T, s *mcp.ClientSession, name string, args map[string]a
 	return b.String(), res.IsError
 }
 
-func expectControl(t *testing.T, p *fakePage, want string) {
+func expectControl(t *testing.T, p *fakePage, want string) map[string]any {
 	t.Helper()
 	select {
 	case got := <-p.controls:
-		if got != want {
-			t.Fatalf("control = %s, want %s", got, want)
+		if got["state"] != want {
+			t.Fatalf("control = %v, want %s", got["state"], want)
 		}
-	case <-time.After(2 * time.Second):
+		return got
+	case <-time.After(3 * time.Second):
 		t.Fatalf("no control %s", want)
 	}
+	return nil
 }
 
+// --- console client ---
+
+type console struct {
+	t      *testing.T
+	base   string
+	client *http.Client
+}
+
+func (f *fixture) login(email, password string) *console {
+	f.t.Helper()
+	jar, _ := cookiejar.New(nil)
+	c := &console{t: f.t, base: f.srv.URL + "/v1/api", client: &http.Client{Jar: jar}}
+	if code, body := c.do("POST", "/auth/login", map[string]string{"email": email, "password": password}); code != 200 {
+		f.t.Fatalf("login %s: %d %s", email, code, body)
+	}
+	return c
+}
+
+func (c *console) do(method, path string, body any) (int, map[string]any) {
+	c.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = strings.NewReader(string(b))
+	}
+	req, _ := http.NewRequest(method, c.base+path, rd)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-RWD-CSRF", "1")
+	res, err := c.client.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out map[string]any
+	json.NewDecoder(res.Body).Decode(&out)
+	return res.StatusCode, out
+}
+
+// --- tests ---
+
 func TestAgentFlow(t *testing.T) {
-	f := setup(t)
-	p1 := f.page("page1", "https://shop.test/list", "列表", "")
+	f := setup(t, "")
+	p1 := f.page(pageOpts{pageID: "page1", title: "列表", decide: approveAs("interact")})
 	code := p1.welcome["deviceCode"].(string)
 	s := f.mcp()
 
 	if out, _ := callText(t, s, "list_devices", nil); !strings.Contains(out, code) {
 		t.Fatalf("list_devices missing device: %s", out)
 	}
-	// Device codes are matched loosely.
-	if out, isErr := callText(t, s, "connect_device", map[string]any{"device": strings.ToLower(strings.ReplaceAll(code, "-", ""))}); isErr {
+	// Device codes are matched loosely; the project asks the user first.
+	out, isErr := callText(t, s, "connect_device", map[string]any{"device": strings.ToLower(strings.ReplaceAll(code, "-", ""))})
+	if isErr || !strings.Contains(out, "interact") {
 		t.Fatalf("connect: %s", out)
 	}
-	expectControl(t, p1, hub.ControlObserve)
+	if ctl := expectControl(t, p1, hub.ControlObserve); ctl["level"] != "interact" {
+		t.Fatalf("control level = %v", ctl["level"])
+	}
 
-	out, _ := callText(t, s, "take_snapshot", nil)
+	out, _ = callText(t, s, "take_snapshot", nil)
 	if !strings.Contains(out, "[ref=e1]") || !strings.Contains(out, "不可信") {
 		t.Fatalf("snapshot: %s", out)
 	}
-
-	// The first interaction locks the page for the user.
 	if out, isErr := callText(t, s, "click", map[string]any{"ref": "e1"}); isErr {
 		t.Fatalf("click: %s", out)
 	}
 	expectControl(t, p1, hub.ControlAgent)
 
-	// A page opened from p1 shows up in the delta and is followed.
-	f.page("page2", "https://shop.test/checkout", "结算", "page1")
+	// Granted interact, so advanced tools are refused even though the key allows them.
+	if out, isErr := callText(t, s, "evaluate_script", map[string]any{"function": "() => 1"}); !isErr || !strings.Contains(out, "advanced") {
+		t.Fatalf("evaluate at interact: %s", out)
+	}
+
+	// A page opened from p1 (same device, carries the device token) is followed.
+	f.page(pageOpts{pageID: "page2", title: "结算", opener: "page1"})
 	time.Sleep(100 * time.Millisecond)
 	out, _ = callText(t, s, "list_pages", nil)
 	if !strings.Contains(out, "p2「结算」") || !strings.Contains(out, "由 p1 打开") || !strings.Contains(out, "已自动切换到 p2") {
 		t.Fatalf("list_pages: %s", out)
 	}
 
-	// User takes over: actions are refused until they hand back.
 	p1.send(t, map[string]string{"t": "control", "action": "takeover"})
 	expectControl(t, p1, hub.ControlUser)
 	if out, isErr := callText(t, s, "click", map[string]any{"ref": "e1"}); !isErr || !strings.Contains(out, "接管") {
@@ -211,17 +361,248 @@ func TestAgentFlow(t *testing.T) {
 		t.Fatalf("wait_for_control: %s", out)
 	}
 
-	// The user ends the session; the agent is told why.
+	out, isErr = callText(t, s, "batch_actions", map[string]any{"actions": []map[string]any{
+		{"tool": "click", "args": map[string]any{"ref": "e1"}}, {"tool": "fill", "args": map[string]any{"ref": "e1", "value": "x"}},
+	}})
+	if isErr || strings.Count(out, "完成") != 2 {
+		t.Fatalf("batch: %s", out)
+	}
+
 	p1.send(t, map[string]string{"t": "control", "action": "end"})
 	time.Sleep(100 * time.Millisecond)
-	out, isErr := callText(t, s, "take_snapshot", nil)
+	out, isErr = callText(t, s, "take_snapshot", nil)
 	if !isErr || !strings.Contains(out, "用户结束了调试") {
 		t.Fatalf("after end: %s", out)
+	}
+
+	// Everything above is in the audit log, without page content.
+	f.s.flushAudit()
+	events, _ := f.st.Audit(context.Background(), store.AuditQuery{ProjectID: f.project.ID, Limit: 200})
+	seen := map[string]bool{}
+	for _, e := range events {
+		seen[e.Action] = true
+		if strings.Contains(mustJSONTest(e.Detail), "提交") {
+			t.Fatalf("audit leaked page content: %+v", e)
+		}
+	}
+	for _, a := range []string{"attach.request", "attach.approve", "attach.start", "rpc", "policy.denied", "control.takeover", "control.end", "attach.end"} {
+		if !seen[a] {
+			t.Errorf("audit missing %s (have %v)", a, seen)
+		}
+	}
+}
+
+func mustJSONTest(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+// B6.3: without the user approving on the device, no key gets page data.
+func TestApprovalDeniedAndLockout(t *testing.T) {
+	f := setup(t, "")
+	p := f.page(pageOpts{pageID: "page1", decide: func(map[string]any) any { return nil }})
+	code := p.welcome["deviceCode"].(string)
+	s := f.mcp()
+	for i := 0; i < 3; i++ {
+		if out, isErr := callText(t, s, "connect_device", map[string]any{"device": code}); !isErr || !strings.Contains(out, "拒绝") {
+			t.Fatalf("connect %d: %s", i, out)
+		}
+	}
+	if out, isErr := callText(t, s, "connect_device", map[string]any{"device": code}); !isErr || !strings.Contains(out, "多次拒绝") {
+		t.Fatalf("lockout: %s", out)
+	}
+	if out, isErr := callText(t, s, "take_snapshot", nil); !isErr {
+		t.Fatalf("snapshot without approval: %s", out)
+	}
+}
+
+// B6.3: approving only "observe" keeps interaction out (gateway side; the page
+// enforces the same table).
+func TestObserveOnly(t *testing.T) {
+	f := setup(t, "")
+	p := f.page(pageOpts{pageID: "page1", decide: approveAs("observe")})
+	s := f.mcp()
+	callText(t, s, "connect_device", map[string]any{"device": p.welcome["deviceCode"]})
+	if out, isErr := callText(t, s, "take_snapshot", nil); isErr {
+		t.Fatalf("snapshot: %s", out)
+	}
+	if out, isErr := callText(t, s, "click", map[string]any{"ref": "e1"}); !isErr || !strings.Contains(out, "interact") {
+		t.Fatalf("click at observe: %s", out)
+	}
+}
+
+func TestApprovalNone(t *testing.T) {
+	f := setup(t, `{"approval":"none","maxLevel":"advanced"}`)
+	p := f.page(pageOpts{pageID: "page1"}) // no decide: must not be asked
+	s := f.mcp()
+	out, isErr := callText(t, s, "connect_device", map[string]any{"device": p.welcome["deviceCode"], "level": "advanced"})
+	if isErr || !strings.Contains(out, "advanced") {
+		t.Fatalf("connect: %s", out)
+	}
+	if out, isErr := callText(t, s, "evaluate_script", map[string]any{"function": "() => 1"}); isErr {
+		t.Fatalf("evaluate at advanced: %s", out)
+	}
+}
+
+// B6.3: an app key alone cannot join someone else's device.
+func TestDeviceTokenAndResume(t *testing.T) {
+	f := setup(t, "")
+	p := f.page(pageOpts{pageID: "page1"})
+	resume := p.welcome["resume"].(string)
+	if p.welcome["deviceToken"] == nil {
+		t.Fatal("first page should be issued a device token")
+	}
+	intruder := f.page(pageOpts{pageID: "evil", noToken: true})
+	if code := intruder.closeCode(t); code != 4401 {
+		t.Fatalf("no token: close %d, want 4401", code)
+	}
+	// Claiming an existing pageId needs its resume token.
+	p.ws.Close(websocket.StatusNormalClosure, "")
+	time.Sleep(50 * time.Millisecond)
+	hijack := f.page(pageOpts{pageID: "page1", resume: "wrong"})
+	if code := hijack.closeCode(t); code != 4409 {
+		t.Fatalf("wrong resume: close %d, want 4409", code)
+	}
+	back := f.page(pageOpts{pageID: "page1", resume: resume})
+	if back.welcome == nil || back.welcome["label"] != "p1" {
+		t.Fatalf("resume with token: %+v", back.welcome)
+	}
+}
+
+// A phase 1 SDK (no deviceToken field in hello) must not be issued a token it
+// cannot keep, or the device's next phase 2 page would be locked out.
+func TestLegacySDKNotIssuedToken(t *testing.T) {
+	f := setup(t, "")
+	ctx := context.Background()
+	ws, _, err := websocket.Dial(ctx, strings.Replace(f.srv.URL, "http", "ws", 1)+"/v1/page?key="+f.appKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	ws.Write(ctx, websocket.MessageText, []byte(`{"t":"hello","v":1,"deviceId":"old-dev","pageId":"old1","page":{"url":"https://shop.test/","title":"","visibility":"visible"},"device":{}}`))
+	_, data, err := ws.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var welcome map[string]any
+	json.Unmarshal(data, &welcome)
+	if welcome["t"] != "welcome" || welcome["deviceToken"] != nil {
+		t.Fatalf("legacy welcome: %s", data)
+	}
+	p := f.page(pageOpts{device: "old-dev", pageID: "new1"})
+	if p.welcome == nil || p.welcome["deviceToken"] == nil {
+		t.Fatalf("phase 2 page after legacy page should get the token: %+v", p.welcome)
+	}
+	if again := f.page(pageOpts{device: "old-dev", pageID: "x", noToken: true}); again.closeCode(t) != 4401 {
+		t.Fatal("token not enforced once issued")
+	}
+}
+
+func TestQuota(t *testing.T) {
+	f := setup(t, `{"maxOnlineDevices":1}`)
+	f.page(pageOpts{device: "dev-a", pageID: "a1"})
+	f.page(pageOpts{device: "dev-a", pageID: "a2"}) // same device: fine
+	over := f.page(pageOpts{device: "dev-b", pageID: "b1"})
+	if code := over.closeCode(t); code != 4429 {
+		t.Fatalf("quota: close %d, want 4429", code)
+	}
+}
+
+func TestDeviceInvite(t *testing.T) {
+	f := setup(t, "")
+	c := f.login("owner@test", "password1")
+	code, inv := c.do("POST", "/projects/"+f.project.ID+"/invites", map[string]any{"note": "订单 #123", "url": "https://shop.test/help"})
+	if code != 200 {
+		t.Fatalf("create invite: %d %v", code, inv)
+	}
+	link := inv["link"].(string)
+	token := link[strings.Index(link, "rwd_invite=")+len("rwd_invite="):]
+	p := f.page(pageOpts{pageID: "page1", invite: token})
+	if p.welcome["help"] != true {
+		t.Fatalf("invited device should be in help: %+v", p.welcome)
+	}
+	// One-time use.
+	again := f.page(pageOpts{device: "dev-2", pageID: "x", invite: token})
+	if again.welcome["help"] == true {
+		t.Fatal("invite reused")
+	}
+}
+
+func TestKeyExpiryAndIP(t *testing.T) {
+	f := setup(t, "")
+	ctx := context.Background()
+	past := time.Now().Add(-time.Hour).UnixMilli()
+	_, expired, _ := f.st.CreateAPIKey(ctx, f.s.pepper, f.project.ID, store.NewKey{Name: "old", ExpiresAt: &past})
+	if _, err := f.mcpWith(expired); err == nil {
+		t.Fatal("expired key accepted")
+	}
+	_, ipKey, _ := f.st.CreateAPIKey(ctx, f.s.pepper, f.project.ID, store.NewKey{Name: "ip", IPAllowlist: []string{"10.0.0.0/8"}})
+	if _, err := f.mcpWith(ipKey); err == nil {
+		t.Fatal("key used from outside its IP allowlist")
+	}
+	_, okKey, _ := f.st.CreateAPIKey(ctx, f.s.pepper, f.project.ID, store.NewKey{Name: "ok", IPAllowlist: []string{"127.0.0.1"}})
+	if _, err := f.mcpWith(okKey); err != nil {
+		t.Fatalf("allowed key rejected: %v", err)
+	}
+}
+
+// B6.3: revoking a key ends its access at once.
+func TestRevoke(t *testing.T) {
+	f := setup(t, `{"approval":"none"}`)
+	p := f.page(pageOpts{pageID: "page1"})
+	s := f.mcp()
+	callText(t, s, "connect_device", map[string]any{"device": p.welcome["deviceCode"]})
+	expectControl(t, p, hub.ControlObserve)
+	c := f.login("owner@test", "password1")
+	if code, _ := c.do("DELETE", "/keys/"+f.keyID, nil); code != 200 {
+		t.Fatalf("revoke: %d", code)
+	}
+	expectControl(t, p, hub.ControlNone)
+	if _, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "take_snapshot"}); err == nil {
+		t.Fatal("revoked key still works")
+	}
+}
+
+func TestMembersAndRoles(t *testing.T) {
+	f := setup(t, "")
+	owner := f.login("owner@test", "password1")
+	code, m := owner.do("POST", "/members", map[string]string{"email": "dev@test.com", "name": "开发", "role": "member"})
+	if code != 200 {
+		t.Fatalf("invite: %d %v", code, m)
+	}
+	token := m["inviteUrl"].(string)[strings.LastIndex(m["inviteUrl"].(string), "/")+1:]
+	jar, _ := cookiejar.New(nil)
+	member := &console{t: t, base: f.srv.URL + "/v1/api", client: &http.Client{Jar: jar}}
+	if code, body := member.do("POST", "/invites/"+token+"/accept", map[string]string{"password": "memberpass"}); code != 200 {
+		t.Fatalf("accept: %d %v", code, body)
+	}
+	if code, me := member.do("GET", "/me", nil); code != 200 || me["role"] != "member" {
+		t.Fatalf("me: %d %v", code, me)
+	}
+	// Members can read but not create keys or change policy.
+	if code, _ := member.do("GET", "/projects/"+f.project.ID+"/devices", nil); code != 200 {
+		t.Fatalf("member read: %d", code)
+	}
+	if code, _ := member.do("POST", "/projects/"+f.project.ID+"/keys", map[string]string{"name": "x"}); code != 403 {
+		t.Fatalf("member create key: %d, want 403", code)
+	}
+	if code, _ := member.do("PATCH", "/projects/"+f.project.ID, map[string]any{"policy": map[string]any{"approval": "none"}}); code != 403 {
+		t.Fatalf("member policy: %d, want 403", code)
+	}
+	// The last owner cannot be demoted.
+	users, _ := f.st.Users(context.Background())
+	for _, u := range users {
+		if u.Role == store.RoleOwner {
+			if code, _ := owner.do("PATCH", "/members/"+u.ID, map[string]string{"role": "admin"}); code != 409 {
+				t.Fatalf("demote last owner: %d, want 409", code)
+			}
+		}
+	}
+	// Invalid regex in a mask rule is rejected.
+	if code, _ := owner.do("PATCH", "/projects/"+f.project.ID, map[string]any{"policy": map[string]any{"maskPatterns": []map[string]string{{"name": "坏", "regex": "("}}}}); code != 400 {
+		t.Fatalf("bad regex: %d, want 400", code)
 	}
 }
 
 func TestAuth(t *testing.T) {
-	f := setup(t)
+	f := setup(t, "")
 	post := func(path, body string, hdr map[string]string) int {
 		req, _ := http.NewRequest("POST", f.srv.URL+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -235,7 +616,7 @@ func TestAuth(t *testing.T) {
 		res.Body.Close()
 		return res.StatusCode
 	}
-	if got := post("/v1/api/auth/login", `{"password":"nope"}`, nil); got != 401 {
+	if got := post("/v1/api/auth/login", `{"email":"owner@test","password":"nope"}`, nil); got != 401 {
 		t.Fatalf("bad password: %d", got)
 	}
 	if got := post("/v1/api/projects", `{"name":"x"}`, map[string]string{"X-RWD-CSRF": "1"}); got != 401 {
@@ -250,6 +631,44 @@ func TestAuth(t *testing.T) {
 	}
 	if res.StatusCode != 401 {
 		t.Fatalf("bad app key: %d", res.StatusCode)
+	}
+	c := f.login("owner@test", "password1")
+	if code, _ := c.do("POST", "/projects", nil); code == 403 {
+		t.Fatal("csrf header sent but rejected")
+	}
+}
+
+func TestStreamAndMetrics(t *testing.T) {
+	f := setup(t, "")
+	c := f.login("owner@test", "password1")
+	req, _ := http.NewRequest("GET", f.srv.URL+"/v1/api/stream?project="+f.project.ID, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := c.client.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	f.page(pageOpts{pageID: "page1", title: "列表"})
+	sc := bufio.NewScanner(res.Body)
+	got := ""
+	for sc.Scan() {
+		if line := sc.Text(); strings.HasPrefix(line, "event: device") {
+			got = line
+			break
+		}
+	}
+	if got == "" {
+		t.Fatalf("no device event: %v", errors.Join(sc.Err(), ctx.Err()))
+	}
+	mres, err := http.Get(f.srv.URL + "/v1/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(mres.Body)
+	mres.Body.Close()
+	if !strings.Contains(string(body), "rwd_online_devices{project=") || !strings.Contains(string(body), "rwd_ws_connections 1") {
+		t.Fatalf("metrics: %s", body)
 	}
 }
 

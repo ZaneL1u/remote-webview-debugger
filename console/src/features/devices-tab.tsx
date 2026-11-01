@@ -1,18 +1,21 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ChevronRightIcon, FileStackIcon, SmartphoneIcon, UserIcon } from 'lucide-react'
+import { ChevronRightIcon, FileStackIcon, QrCodeIcon, SmartphoneIcon, UserIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
 import { EmptyState } from '@/components/empty-state'
+import { LiveIndicator } from '@/components/live-indicator'
 import { InlineError } from '@/components/route-states'
-import { ControlBadge, HelpBadge, OnlineDot } from '@/components/status'
+import { ControlBadge, HelpBadge, InvitedBadge, LevelBadge, OnlineDot, PendingBadge } from '@/components/status'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { platformLabel, relativeTime, summarizeUA } from '@/lib/format'
+import { useCan } from '@/lib/permissions'
 import { devicesQuery } from '@/lib/queries'
+import { useProjectStream } from '@/lib/stream'
 import type { Device, DeviceStatusFilter, Project } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -31,7 +34,9 @@ function sortDevices(list: Device[]) {
 
 export function DevicesTab({ project }: { project: Project }) {
   const [status, setStatus] = useState<DeviceStatusFilter>('online')
-  const devices = useQuery(devicesQuery(project.id, status))
+  const stream = useProjectStream(project.id)
+  const devices = useQuery(devicesQuery(project.id, status, stream === 'live'))
+  const canInvite = useCan('invite.manage')
   const list = useMemo(() => (devices.data ? sortDevices(devices.data) : []), [devices.data])
   const helpCount = list.filter((d) => d.help).length
 
@@ -51,10 +56,18 @@ export function DevicesTab({ project }: { project: Project }) {
         </ToggleGroup>
         <div className="flex items-center gap-3 text-xs text-muted-foreground">
           {helpCount > 0 && <span className="font-medium text-destructive">{helpCount} 台设备求助中</span>}
-          <span className="flex items-center gap-1.5">
-            <span className="size-1.5 animate-pulse rounded-full bg-success" />
-            每 2 秒自动刷新
-          </span>
+          <LiveIndicator status={stream} />
+          {canInvite && (
+            <Button
+              variant="outline"
+              size="xs"
+              nativeButton={false}
+              render={<Link to="/projects/$projectId" params={{ projectId: project.id }} search={{ tab: 'invites' }} />}
+            >
+              <QrCodeIcon />
+              邀请用户接入
+            </Button>
+          )}
         </div>
       </div>
 
@@ -144,6 +157,7 @@ function DeviceTable({ devices, projectId }: { devices: Device[]; projectId: str
                     {d.code}
                   </Link>
                   {d.help && <HelpBadge />}
+                  {d.invited && <InvitedBadge />}
                 </div>
               </TableCell>
               <TableCell className="max-w-40 truncate text-muted-foreground" title={d.userId ?? undefined}>
@@ -156,7 +170,10 @@ function DeviceTable({ devices, projectId }: { devices: Device[]; projectId: str
               <TableCell className="text-muted-foreground">{d.app?.version ?? '—'}</TableCell>
               <TableCell className="text-right tabular-nums">{d.pages}</TableCell>
               <TableCell>
-                <ControlBadge state={d.control} agent={d.agent} />
+                <div className="flex flex-wrap items-center gap-1">
+                  {d.pending ? <PendingBadge pending={d.pending} /> : <ControlBadge state={d.control} agent={d.agent} />}
+                  {d.level && d.control !== 'none' && !d.pending && <LevelBadge level={d.level} />}
+                </div>
               </TableCell>
               <TableCell className="pr-4 text-right text-muted-foreground" title={new Date(d.lastSeenAt).toLocaleString()}>
                 {d.online ? <span className="text-success">在线</span> : relativeTime(d.lastSeenAt)}
@@ -187,7 +204,9 @@ function DeviceCards({ devices, projectId }: { devices: Device[]; projectId: str
                 <OnlineDot online={d.online} />
                 <span className="font-mono font-medium tracking-wide">{d.code}</span>
                 {d.help && <HelpBadge />}
-                <ControlBadge state={d.control} agent={d.agent} />
+                {d.pending ? <PendingBadge pending={d.pending} /> : <ControlBadge state={d.control} agent={d.agent} />}
+                {d.level && d.control !== 'none' && !d.pending && <LevelBadge level={d.level} />}
+                {d.invited && <InvitedBadge />}
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 <span>

@@ -6,7 +6,7 @@ export type Gateway = Awaited<ReturnType<typeof startGateway>>
 
 export const KEY = 'rwd_pk_test0000000000000000000'
 
-export const test = base.extend<{ errors: string[] }, { gw: Gateway }>({
+export const test = base.extend<{ errors: string[]; resetGateway: void }, { gw: Gateway }>({
   gw: [
     async ({}, use) => {
       const gw = await startGateway({})
@@ -18,6 +18,15 @@ export const test = base.extend<{ errors: string[] }, { gw: Gateway }>({
   baseURL: async ({ gw }, use) => {
     await use(gw.url)
   },
+  // Phase 2 switches are per worker: every test starts from the defaults.
+  resetGateway: [
+    async ({ gw }, use) => {
+      gw.setConfig({})
+      gw.setQuotaFull(false)
+      await use()
+    },
+    { auto: true },
+  ],
   // Uncaught page errors, for tests that assert there are none.
   errors: async ({ page }, use) => {
     const errors: string[] = []
@@ -36,6 +45,10 @@ export interface Status {
   label: string | null
   deviceId: string | null
   pageId: string | null
+  deviceToken: string | null
+  level: string | null
+  config: any
+  pending: any
 }
 
 export async function status(page: Page): Promise<Status> {
@@ -92,4 +105,32 @@ export function refOf(snapshot: string, role: string, text: string): string {
 
 export async function snapshot(gw: Gateway, pageId: string): Promise<string> {
   return (await rpc(gw, pageId, 'rwd.snapshot')).snapshot
+}
+
+/**
+ * Open test/fixtures/phase2.html. `opts` are extra run() options, as a native
+ * host would pass them (nativeKey, nativeApproval, deviceToken, deviceId…).
+ */
+export async function openFixture(page: Page, gw: Gateway, opts: object = {}) {
+  await page.addInitScript((o: object) => {
+    ;(window as any).__rwdOpts = o
+  }, opts)
+  await page.goto('/test/phase2.html')
+  return waitOnline(page, gw)
+}
+
+/** A button of our dialog (`.allow`, `.deny`, `[data-choice=…]`). */
+export function dialogButton(page: Page, selector: string) {
+  return page.locator(`#__rwd .dlg ${selector}`)
+}
+
+/** Click a dialog button the way a page script (or the agent's evaluate) could: untrusted. */
+export async function untrustedClick(page: Page, selector: string) {
+  // Armed first, so a refusal is because the click is untrusted, not disabled.
+  await expect(dialogButton(page, selector)).toBeEnabled()
+  await page.evaluate((sel: string) => {
+    const el = document.getElementById('__rwd')!.shadowRoot!.querySelector(`.dlg ${sel}`) as HTMLElement
+    el.click()
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }))
+  }, selector)
 }

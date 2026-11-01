@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
+	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
 )
 
 const (
@@ -48,32 +50,39 @@ func checkPassword(stored, pw string) bool {
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
-// Session tokens are stateless: "<expiry>.<hmac>". Rotating the session
-// secret (or the admin password, which re-derives it) logs everyone out.
-func (s *Server) signSession(exp time.Time) string {
-	payload := strconv.FormatInt(exp.Unix(), 10)
+// Session tokens are stateless: "<userId>.<expiry>.<hmac>". The user is
+// re-read on every request, so disabling or deleting them takes effect at
+// once; rotating the session secret logs everyone out.
+func (s *Server) signSession(uid string, exp time.Time) string {
+	payload := uid + "." + strconv.FormatInt(exp.Unix(), 10)
 	m := hmac.New(sha256.New, []byte(s.sessionSecret))
-	m.Write([]byte("admin|" + payload))
+	m.Write([]byte("user|" + payload))
 	return payload + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
-func (s *Server) validSession(tok string) bool {
-	payload, sig, ok := strings.Cut(tok, ".")
-	if !ok {
-		return false
+func (s *Server) sessionUser(ctx context.Context, tok string) *store.User {
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		return nil
 	}
-	exp, err := strconv.ParseInt(payload, 10, 64)
+	exp, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || time.Now().Unix() > exp {
-		return false
+		return nil
 	}
-	want := s.signSession(time.Unix(exp, 0))
-	_, wantSig, _ := strings.Cut(want, ".")
-	return hmac.Equal([]byte(sig), []byte(wantSig))
+	want := s.signSession(parts[0], time.Unix(exp, 0))
+	if !hmac.Equal([]byte(tok), []byte(want)) {
+		return nil
+	}
+	u, err := s.store.User(ctx, parts[0])
+	if err != nil || u.Disabled {
+		return nil
+	}
+	return u
 }
 
-func (s *Server) setSession(w http.ResponseWriter, r *http.Request) {
+func (s *Server) setSession(w http.ResponseWriter, r *http.Request, uid string) {
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: s.signSession(time.Now().Add(sessionTTL)), Path: "/",
+		Name: sessionCookie, Value: s.signSession(uid, time.Now().Add(sessionTTL)), Path: "/",
 		HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode, MaxAge: int(sessionTTL.Seconds()),
 	})
 }
@@ -83,13 +92,24 @@ func clearSession(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode, MaxAge: -1})
 }
 
-// requireAdmin guards the console API: a valid session cookie, plus the
-// X-RWD-CSRF header on writes (browsers cannot add it cross-site without a
-// CORS preflight we never allow).
-func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+type userKey struct{}
+
+func currentUser(r *http.Request) *store.User {
+	u, _ := r.Context().Value(userKey{}).(*store.User)
+	return u
+}
+
+// require guards the console API: a valid session of an enabled member with
+// at least `role`, plus the X-RWD-CSRF header on writes (browsers cannot add
+// it cross-site without a CORS preflight we never allow).
+func (s *Server) require(role string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(sessionCookie)
-		if err != nil || !s.validSession(c.Value) {
+		var u *store.User
+		if err == nil {
+			u = s.sessionUser(r.Context(), c.Value)
+		}
+		if u == nil {
 			writeErr(w, http.StatusUnauthorized, "unauthorized", "请先登录")
 			return
 		}
@@ -97,8 +117,53 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusForbidden, "csrf", "缺少 X-RWD-CSRF 请求头")
 			return
 		}
-		next(w, r)
+		if store.RoleRank(u.Role) < store.RoleRank(role) {
+			writeErr(w, http.StatusForbidden, "forbidden", "当前角色没有权限执行这个操作")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
 	}
+}
+
+// bootstrapOwner makes sure an owner exists. RWD_ADMIN_PASSWORD (re)sets the
+// owner's password, which doubles as account recovery; a phase 1 admin
+// password is migrated to the owner account.
+func (s *Server) bootstrapOwner(ctx context.Context, email, password string) error {
+	if email == "" {
+		email = "admin"
+	}
+	owner, err := s.store.UserByEmail(ctx, email)
+	if err != nil && err != store.ErrNotFound {
+		return err
+	}
+	hash := ""
+	if password != "" {
+		hash = hashPassword(password)
+	}
+	if owner != nil {
+		if hash != "" {
+			return s.store.SetPassword(ctx, owner.ID, hash)
+		}
+		return nil
+	}
+	n, err := s.store.UserCount(ctx)
+	if err != nil {
+		return err
+	}
+	if n > 0 && hash == "" {
+		return nil // other accounts exist; nothing to bootstrap
+	}
+	if hash == "" {
+		if legacy, err := s.store.Setting(ctx, "admin_password", nil); err == nil {
+			hash = legacy
+		} else {
+			generated := ids.Secret(9)
+			hash = hashPassword(generated)
+			s.log.Warn("generated an owner password; set RWD_ADMIN_PASSWORD to choose your own", "email", email, "password", generated)
+		}
+	}
+	_, err = s.store.CreateUser(ctx, email, "管理员", store.RoleOwner, hash, "", nil)
+	return err
 }
 
 func isHTTPS(r *http.Request) bool {
@@ -118,6 +183,28 @@ func (s *Server) clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+func ipAllowed(ip string, allow []string) bool {
+	if len(allow) == 0 {
+		return true
+	}
+	addr := net.ParseIP(ip)
+	if addr == nil {
+		return false
+	}
+	for _, c := range allow {
+		if !strings.Contains(c, "/") {
+			if net.ParseIP(c).Equal(addr) {
+				return true
+			}
+			continue
+		}
+		if _, n, err := net.ParseCIDR(c); err == nil && n.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // limiter is a small fixed-window rate limiter keyed by string.

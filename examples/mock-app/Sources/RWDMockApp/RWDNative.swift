@@ -10,7 +10,11 @@
 //     (WKWebView.takeSnapshot);
 //   - reports the SDK state (device code, control state, help) back to native
 //     UI, and drives takeover / handback / end from native buttons with a
-//     secret only the app knows.
+//     secret only the app knows;
+//   - keeps the deviceToken the gateway issued (localStorage is per origin, so
+//     the app hands it to every WebView);
+//   - shows the attach approval and sensitive-action confirmation as native
+//     dialogs (nativeApproval) and answers them with the same secret.
 
 import Foundation
 import WebKit
@@ -31,10 +35,23 @@ final class RWDNative: NSObject {
 
     struct State: Equatable {
         var deviceCode: String?
-        var link: String         // idle | connecting | online | polling | …
+        var link: String         // idle | connecting | online | polling | rejected | quota | …
         var control: String      // none | observe | agent | user
         var help: Bool
         var label: String?
+        var level: String? = nil         // observe | interact | advanced, while an agent is attached
+        var helpButton: Bool? = nil      // project config: offer the help entry to this user (nil: not received)
+    }
+
+    /// status().pending: a question the user must answer on this device.
+    struct Pending: Equatable {
+        var kind: String         // attach | confirm
+        var requestId: String
+        var agentName: String    // attach
+        var keyHint: String?     // attach
+        var levels: [String]     // attach: offered levels, the last one is what the agent asked for
+        var action: String       // confirm: e.g. 点击「提交订单」
+        var expiresAt: Date
     }
 
     static let shared = RWDNative()
@@ -49,7 +66,11 @@ final class RWDNative: NSObject {
     var config: Config?
     /// Called on the main thread whenever the SDK state of the frontmost page changes.
     var onState: ((State) -> Void)?
+    /// Called on the main thread when a page asks the user something (or nil when it went away).
+    var onPending: ((Pending?) -> Void)?
     private(set) var state = State(deviceCode: nil, link: "idle", control: "none", help: false, label: nil)
+    private(set) var pending: Pending?
+    private weak var pendingWebView: WKWebView?
 
     /// One id per install. A real app may prefer its own device identifier.
     let deviceId: String = {
@@ -59,6 +80,13 @@ final class RWDNative: NSObject {
         UserDefaults.standard.set(id, forKey: key)
         return id
     }()
+
+    /// Issued by the gateway on this device's first connection; proves later
+    /// pages (any domain, any WebView) belong to the same device.
+    private(set) var deviceToken: String? {
+        get { defaults.string(forKey: "rwd.deviceToken") }
+        set { defaults.set(newValue, forKey: "rwd.deviceToken") }
+    }
 
     /// The user agreed to remote debugging (persisted until they turn it off).
     var enabled: Bool { defaults.bool(forKey: "rwd.enabled") }
@@ -131,6 +159,16 @@ final class RWDNative: NSObject {
         frontmost?.evaluateJavaScript(js)
     }
 
+    /// Answer the pending question: a level (or nil to refuse) for attach,
+    /// "allow" (or nil) for confirm.
+    func decide(_ requestId: String, _ value: String?) {
+        let target = pendingWebView ?? frontmost
+        let arg = value.map(jsString) ?? "null"
+        let js = "window.RemoteWebviewDebugger && RemoteWebviewDebugger.nativeDecide(\(jsString(nativeKey)), \(jsString(requestId)), \(arg))"
+        target?.evaluateJavaScript(js)
+        if pending?.requestId == requestId { setPending(nil, from: nil) }
+    }
+
     // MARK: - scripts
 
     private func loadSDK(completion: @escaping (Error?) -> Void) {
@@ -165,6 +203,8 @@ final class RWDNative: NSObject {
             "helpButton": false, // the app has its own help entry
             "app": ["name": config.appName, "version": config.appVersion],
             "nativeKey": nativeKey,
+            "nativeApproval": true,
+            "deviceToken": deviceToken as Any,
         ]
         let optionsJSON = String(data: try! JSONSerialization.data(withJSONObject: options), encoding: .utf8)!
         let boot = """
@@ -176,7 +216,9 @@ final class RWDNative: NSObject {
           function push(force) {
             try {
               var s = RemoteWebviewDebugger.status();
-              var j = JSON.stringify([s.deviceCode, s.status, s.control, s.help, s.label]);
+              var p = s.pending;
+              var j = JSON.stringify([s.deviceCode, s.status, s.control, s.help, s.label, s.level, s.deviceToken,
+                                      s.config && s.config.helpButton, p && p.requestId]);
               if (force || j !== last) { last = j; webkit.messageHandlers.rwdState.postMessage(s); }
             } catch (e) {}
           }
@@ -199,11 +241,36 @@ final class RWDNative: NSObject {
         onState?(s)
     }
 
+    private func setPending(_ p: Pending?, from webView: WKWebView?) {
+        guard p != pending else { return }
+        pending = p
+        pendingWebView = webView
+        onPending?(p)
+    }
+
     fileprivate func receive(_ message: WKScriptMessage) {
-        guard message.name == "rwdState", message.webView == frontmost, let body = message.body as? [String: Any] else { return }
+        guard message.name == "rwdState", let body = message.body as? [String: Any] else { return }
+        if let token = body["deviceToken"] as? String, !token.isEmpty, token != deviceToken {
+            deviceToken = token
+            refreshScripts() // pages loaded from now on (other domains too) carry it
+        }
+        // Questions come from whichever page the gateway asked (the focused one).
+        if let p = body["pending"] as? [String: Any], let id = p["requestId"] as? String {
+            let agent = p["agent"] as? [String: Any]
+            let expires = (p["expiresAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date().addingTimeInterval(30)
+            setPending(Pending(kind: p["kind"] as? String ?? "attach", requestId: id,
+                               agentName: agent?["name"] as? String ?? "AI 助手", keyHint: agent?["keyHint"] as? String,
+                               levels: p["levels"] as? [String] ?? [], action: p["action"] as? String ?? "",
+                               expiresAt: expires), from: message.webView)
+        } else if message.webView == pendingWebView {
+            setPending(nil, from: nil)
+        }
+        guard message.webView == frontmost else { return }
+        let config = body["config"] as? [String: Any]
         update(State(deviceCode: body["deviceCode"] as? String, link: body["status"] as? String ?? "idle",
                      control: body["control"] as? String ?? "none", help: body["help"] as? Bool ?? false,
-                     label: body["label"] as? String))
+                     label: body["label"] as? String, level: body["level"] as? String,
+                     helpButton: config?["helpButton"] as? Bool))
     }
 
     /// Real pixels of the WebView, as a JPEG data URL (protocol: rwd.screenshot, source "native").

@@ -9,8 +9,12 @@ import { nativeFetch, nativeWebSocket } from './native'
 // - 3 failed attempts in a row (closed before `welcome`) → POST /v1/presence
 //   every 60 s; back to the WebSocket when it answers `connect: true` (and, as
 //   a safety net, every 5th poll).
+// - Close codes (§9.4): 4401 bad deviceToken → retry at once if the token
+//   changed meanwhile (a sibling tab just got it), else `rejected` and retry
+//   every ~10 min; 4409 resume mismatch → new pageId, reconnect; 4429 over
+//   the online-device quota → `quota`, retry every ~5 min.
 
-export type LinkState = 'connecting' | 'online' | 'polling' | 'stopped'
+export type LinkState = 'connecting' | 'online' | 'polling' | 'stopped' | 'rejected' | 'quota'
 
 export interface TransportOptions {
   wsUrl: string
@@ -20,12 +24,18 @@ export interface TransportOptions {
   onMessage(msg: any): void
   onState(state: LinkState): void
   onPresence(res: { deviceCode?: string; connect?: boolean }): void
+  /** Close 4401. True: the token changed since the hello, retry right away. */
+  onRejected(): boolean
+  /** Close 4409: take a new pageId before the next hello. */
+  onConflict(): void
 }
 
 const IDLE_MS = 60_000
 const POLL_MS = 60_000
 const MAX_FAILURES = 3
 const QUEUE_LIMIT = 100
+const REJECTED_RETRY_MS = 10 * 60_000
+const QUOTA_RETRY_MS = 5 * 60_000
 
 export class Transport {
   private ws: WebSocket | null = null
@@ -188,13 +198,27 @@ export class Transport {
       }
       this.opts.onMessage(msg)
     }
-    socket.onclose = () => {
+    socket.onclose = event => {
       if (this.ws !== socket) return
       this.ws = null
       this.online = false
       clearTimeout(this.idleTimer)
       if (this.stopped) return
-      if (!welcomed) this.failures++
+      const code = event && event.code
+      if (code === 4401) {
+        if (this.opts.onRejected()) this.timer = setTimeout(() => this.connect(), 0)
+        else this.backOff('rejected', REJECTED_RETRY_MS)
+        return
+      }
+      if (code === 4429) {
+        this.backOff('quota', QUOTA_RETRY_MS)
+        return
+      }
+      if (code === 4409) {
+        this.opts.onConflict()
+      } else if (!welcomed) {
+        this.failures++
+      }
       this.scheduleReconnect()
     }
     socket.onerror = () => {
@@ -218,6 +242,13 @@ export class Transport {
     const delay = base / 2 + Math.random() * (base / 2)
     clearTimeout(this.timer)
     this.timer = setTimeout(() => this.connect(), delay)
+  }
+
+  /** The gateway refuses us for now: no fast reconnect loop, no polling. */
+  private backOff(state: LinkState, ms: number) {
+    this.setState(state)
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.connect(), ms * (0.75 + Math.random() * 0.5))
   }
 
   private flush() {

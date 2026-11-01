@@ -4,6 +4,10 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -27,8 +31,13 @@ type Config struct {
 	PublicURL string
 	// TrustProxy takes client IPs and scheme from X-Forwarded-* headers.
 	TrustProxy bool
-	// AdminPassword, if set, replaces the stored admin password on start.
+	// AdminEmail / AdminPassword bootstrap (or recover) the owner account.
+	AdminEmail    string
 	AdminPassword string
+	// MetricsToken, if set, is required as a bearer token on /v1/metrics.
+	MetricsToken string
+	// AuditRetentionDays bounds the audit log (default 180).
+	AuditRetentionDays int
 	// DemoDir, if set, is served at /demo/ (demo sites for trying the SDK).
 	DemoDir string
 	Version string
@@ -41,15 +50,20 @@ type Server struct {
 	log           *slog.Logger
 	pepper        string
 	sessionSecret string
-	adminHash     string
 
 	loginLimit *limiter
 	pageLimit  *limiter
 	mcp        http.Handler
+	audit      chan store.AuditEvent
+	httpCodes  httpCounter
+
+	sdk          []byte
+	sdkVersion   string
+	sdkIntegrity string
 }
 
-func New(ctx context.Context, cfg Config, st *store.Store, h *hub.Hub, log *slog.Logger) (*Server, error) {
-	s := &Server{cfg: cfg, store: st, hub: h, log: log,
+func New(ctx context.Context, cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
+	s := &Server{cfg: cfg, store: st, log: log, audit: make(chan store.AuditEvent, 1024),
 		loginLimit: newLimiter(10, time.Minute), pageLimit: newLimiter(120, time.Minute)}
 	var err error
 	if s.pepper, err = st.Setting(ctx, "key_pepper", func() string { return ids.Secret(32) }); err != nil {
@@ -58,34 +72,27 @@ func New(ctx context.Context, cfg Config, st *store.Store, h *hub.Hub, log *slog
 	if s.sessionSecret, err = st.Setting(ctx, "session_secret", func() string { return ids.Secret(32) }); err != nil {
 		return nil, err
 	}
-	if cfg.AdminPassword != "" {
-		s.adminHash = hashPassword(cfg.AdminPassword)
-		if err := st.SetSetting(ctx, "admin_password", s.adminHash); err != nil {
-			return nil, err
-		}
-	} else {
-		generated := ""
-		s.adminHash, err = st.Setting(ctx, "admin_password", func() string {
-			generated = ids.Secret(9)
-			return hashPassword(generated)
-		})
-		if err != nil {
-			return nil, err
-		}
-		if generated != "" {
-			log.Warn("generated an admin password; set RWD_ADMIN_PASSWORD to choose your own", "password", generated)
-		}
+	if err := s.bootstrapOwner(ctx, cfg.AdminEmail, cfg.AdminPassword); err != nil {
+		return nil, err
 	}
+	s.hub = hub.New(st, log, s.pepper)
+	s.hub.Audit = s.recordEvent
+	go s.auditWriter()
+	s.loadSDK()
 	s.mcp = s.mcpHandler()
 	return s, nil
 }
+
+// Hub exposes the live state (used by tests and the command).
+func (s *Server) Hub() *hub.Hub { return s.hub }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /v1/healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"ok": true, "version": s.cfg.Version})
+		writeJSON(w, map[string]any{"ok": true, "version": s.cfg.Version, "db": s.store.Dialect()})
 	})
+	mux.HandleFunc("GET /v1/metrics", s.metrics)
 	mux.HandleFunc("GET /v1/sdk.js", s.serveSDK)
 	mux.HandleFunc("GET /v1/sdk/{version}/sdk.js", s.serveSDK)
 	mux.HandleFunc("GET /v1/page", s.servePage)
@@ -101,7 +108,7 @@ func (s *Server) Handler() http.Handler {
 	}))
 	mux.Handle("/", s.spa(web.Console()))
 
-	return securityHeaders(mux)
+	return s.countCodes(securityHeaders(mux))
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -136,23 +143,40 @@ func (s *Server) GatewayURL(r *http.Request) string {
 
 // --- SDK ---
 
-func (s *Server) serveSDK(w http.ResponseWriter, r *http.Request) {
+func (s *Server) loadSDK() {
 	b, err := fs.ReadFile(web.SDK(), "sdk.js")
 	if err != nil {
+		return
+	}
+	s.sdk = b
+	sum := sha256.Sum256(b)
+	s.sdkVersion = hex.EncodeToString(sum[:])[:12]
+	h384 := sha512.Sum384(b)
+	s.sdkIntegrity = "sha384-" + base64.StdEncoding.EncodeToString(h384[:])
+}
+
+// serveSDK serves /v1/sdk.js (short cache) and the content-addressed
+// /v1/sdk/<version>/sdk.js (immutable, usable with SRI).
+func (s *Server) serveSDK(w http.ResponseWriter, r *http.Request) {
+	if s.sdk == nil {
 		http.NotFound(w, r)
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Type", "text/javascript; charset=utf-8")
-	// Lets pages load it with crossorigin="anonymous" so errors passing
-	// through its hooks are not muted.
-	h.Set("Access-Control-Allow-Origin", "*")
-	if r.PathValue("version") != "" {
+	if v := r.PathValue("version"); v != "" {
+		if v != s.sdkVersion {
+			http.NotFound(w, r)
+			return
+		}
 		h.Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		h.Set("Cache-Control", "public, max-age=300")
 	}
-	w.Write(b)
+	h.Set("Content-Type", "text/javascript; charset=utf-8")
+	// Lets pages load it with crossorigin="anonymous" so errors passing
+	// through its hooks are not muted.
+	h.Set("Access-Control-Allow-Origin", "*")
+	w.Write(s.sdk)
 }
 
 // --- page connections ---

@@ -268,3 +268,175 @@ RemoteWebviewDebugger.run(gatewayUrl, appKey, {
 | `webkit.messageHandlers.wdmcpScreenshot`（iOS） / `window.WdmcpAndroid.screenshot()`（Android） / `window.WdmcpNativeScreenshot()` | 原生截图桥，返回 PNG/JPEG 的 data URL 或 base64 |
 
 参考实现：`examples/mock-app/Sources/RWDMockApp/RWDNative.swift`（iOS 与 macOS 通用）。
+
+---
+
+# 二期（v1.1）
+
+二期在一期之上增加：接入审批、权限分级、设备令牌、敏感操作确认、可配置遮盖、远程配置、邀请、成员与角色、审计、配额、SSE、指标、Postgres。**所有新增字段都可选**，一期的页面 SDK 连二期网关时按「不需要审批、interact 级别」工作（项目策略 `approval` 为 `none` 时）。
+
+## 7. 项目策略 `Project.policy`
+
+```ts
+type Level = 'observe' | 'interact' | 'advanced'
+type Policy = {
+  approval: 'none' | 'prompt'      // prompt：agent 接入需要用户在设备上确认。新项目默认 prompt
+  maxLevel: Level                  // 本项目允许的最高级别，默认 interact
+  maskSelectors: string[]          // 额外遮盖的 CSS 选择器（在 password 与 [data-rwd-mask] 之外）
+  maskPatterns: { name: string; regex: string }[]  // 快照、console、网络 URL 文本里按正则遮盖，例如手机号、身份证
+  confirmSelectors: string[]       // agent 点击这些元素前需要用户确认（在 [data-rwd-confirm] 之外）
+  helpButton: 'off' | 'all' | 'listed'   // 远程控制求助入口
+  helpUsers: string[]              // helpButton=listed 时允许的 userId
+  agentIdleMinutes: number         // AI 操作中无动作多久回到仅查看，默认 2
+  attachMaxMinutes: number         // 一次接入最长时长，到时自动断开，默认 60
+  maxOnlineDevices: number         // 0 = 不限
+  maxAgents: number                // 同时接入的 agent 数，0 = 不限
+}
+```
+
+`Project` 增加 `policy: Policy`、`inviteUrl: string`（邀请链接打开的 H5 地址，可空）。`PATCH /projects/:id` 接受 `{policy?: Partial<Policy>, inviteUrl?}`。
+
+## 8. 权限级别
+
+| 级别 | 允许的 RPC |
+|---|---|
+| `observe` | `rwd.ping`、`rwd.snapshot`、`rwd.screenshot`、`rwd.console`、`rwd.network`、`rwd.waitFor`、`rwd.query` |
+| `interact` | observe + `rwd.click`、`rwd.fill`、`rwd.type`、`rwd.press`、`rwd.select`、`rwd.hover`、`rwd.scroll`、`rwd.drag`、`rwd.navigate`、`rwd.back`、`rwd.reload` |
+| `advanced` | interact + `rwd.evaluate`、`rwd.networkDetail`、`rwd.storage` |
+
+一次接入的生效级别 = min(agent 申请的级别, API Key 的 `maxLevel`, 项目 `maxLevel`, 用户批准的级别)。**网关和 SDK 都检查**：网关先拦一次，SDK 在页面内再拦一次（返回错误码 `forbidden`）。
+
+新增 RPC `rwd.storage`：`{area:'local'|'session'|'cookie'}` → `{entries:[{key,value}]}`，值按遮盖规则处理，cookie 只能读到非 HttpOnly 的。
+
+## 9. 页面协议新增
+
+### 9.1 设备令牌与恢复令牌
+
+```jsonc
+// hello 新增
+{"t":"hello", ..., "deviceToken":"<首次为空>", "resume":"<本页面上次拿到的 resume，可空>", "invite":"<邀请令牌，可空>"}
+// welcome 新增
+{"t":"welcome", ..., "deviceToken":"<新签发时才有>", "resume":"<本页面新的 resume>",
+ "level":null, "config":{"helpButton":true,"maskSelectors":[],"maskPatterns":[],"confirmSelectors":[]}}
+```
+
+- **deviceToken**：网关第一次见到某个 deviceId 时签发（32 字节随机，服务端只存哈希）。之后该设备的所有页面在 hello 里都必须带上；缺失或不匹配时，网关以关闭码 **4401** 拒绝。SDK 把它存在 localStorage（`rwd:dtoken`），并通过 `status().deviceToken` 暴露给原生宿主；原生注入时用 `run()` 的 `deviceToken` 选项传回（跨域名时 localStorage 不共享）。二期 SDK 的 hello **总是**带 `deviceToken` 字段（没有时为 `null`）；没有这个字段的 hello 来自一期 SDK，网关不给它签发（它存不住，签发了反而会把这台设备之后的页面锁在外面），但设备一旦有了令牌，无论哪一期 SDK 都必须出示。
+- **resume**：每次 welcome 签发新的（轮换）。同一个 pageId 已存在且带有 resume 时，hello 必须带上上一次的值，否则以 **4409** 拒绝；SDK 收到 4409 时重新生成 pageId 再连。目的：知道 pageId 的人不能冒充页面。
+- **invite**：页面 URL 带 `rwd_invite=<token>` 时，SDK 在 hello 里带上（并从地址栏移除这个参数）。网关校验后把设备置为「求助中」，时间线记录「通过邀请 #note 接入」，邀请作废。
+
+### 9.2 接入审批
+
+项目 `approval=prompt` 时，agent 调用 `connect_device` 后，网关向设备**前台页面**发送：
+
+```jsonc
+← {"t":"attach_request","requestId":"…","agent":{"name":"客服机器人","keyHint":"…a91f"},
+   "levels":["observe","interact"],          // 可选的级别（按 Key、项目上限裁剪），最后一个是 agent 申请的
+   "expiresInSec":30}
+→ {"t":"attach_decision","requestId":"…","level":"interact"}   // 或 "level": null 表示拒绝
+← {"t":"attach_cancel","requestId":"…"}                          // 超时或 agent 放弃
+```
+
+- 页面上的确认框**只响应可信点击**（`isTrusted`），agent 合成的点击无效。
+- 原生宿主可以接管确认框：`run()` 传 `nativeApproval:true` 时 SDK 不渲染，改为 `status().pending = {kind:'attach', requestId, agent, levels, expiresAt}`，由原生弹窗后调用 `RemoteWebviewDebugger.nativeDecide(nativeKey, requestId, level|null)`。
+- 30 秒无响应视为拒绝。同一个 API Key 对同一台设备连续被拒 3 次后，10 分钟内不再发起审批（直接返回错误）。
+- 批准后网关广播 `{"t":"control","state":"observe","agent":{"name":…},"level":"interact"}`（`control` 消息新增 `level`），SDK 按级别拦截 RPC。
+
+### 9.3 敏感操作确认
+
+agent 对匹配 `[data-rwd-confirm]` 或 `config.confirmSelectors` 的元素调用 `rwd.click`（以及在这类表单里 `rwd.press Enter`）时，SDK 先在页面上弹确认：「AI 想要点击『提交订单』，允许吗？」，只响应可信点击，30 秒超时视为拒绝；拒绝时 RPC 返回 `{"code":"forbidden","message":"用户拒绝了该操作"}`。`nativeApproval:true` 时同样走 `status().pending = {kind:'confirm', requestId, action:'点击「提交订单」', expiresAt}` + `nativeDecide(nativeKey, requestId, 'allow'|null)`。确认期间 RPC 超时延长到 40 秒。
+
+### 9.4 配额与关闭码
+
+| 关闭码 | 含义 |
+|---|---|
+| 4401 | deviceToken 缺失或不匹配 |
+| 4409 | resume 不匹配（SDK 换新 pageId 重连） |
+| 4429 | 超过项目在线设备配额 |
+
+## 10. REST 新增与变更（`/v1/api`）
+
+### 10.1 成员与登录
+
+- `POST /auth/login` 改为 `{"email","password"}`。首次启动时用 `RWD_ADMIN_EMAIL`（默认 `admin`）+ `RWD_ADMIN_PASSWORD` 建立 owner；一期已有的管理员密码自动迁移为 owner `admin`。
+- `GET /me` → `{"id","email","name","role"}`。
+- 角色：`owner`（全部，含成员管理）、`admin`（项目、Key、策略、设备、审计）、`member`（只读项目和设备、测试连接、结束调试、查看审计）。无权限返回 403 `forbidden`。
+
+| 方法 | 路径 | 请求 | 响应 | 角色 |
+|---|---|---|---|---|
+| GET | `/members` | — | `{"members":[Member]}` | owner, admin |
+| POST | `/members` | `{"email","name","role"}` | `Member & {"inviteUrl":"https://host/invite/<token>"}`（7 天有效） | owner |
+| PATCH | `/members/:id` | `{"role"?,"disabled"?,"name"?}` | `Member` | owner |
+| DELETE | `/members/:id` | — | `{"ok":true}` | owner |
+| GET | `/invites/:token` | — | `{"email","name"}`（无需登录） | — |
+| POST | `/invites/:token/accept` | `{"password","name"?}` | `{"ok":true}` 并登录 | — |
+| POST | `/me/password` | `{"oldPassword","newPassword"}` | `{"ok":true}` | 任意 |
+
+```ts
+type Member = { id: string; email: string; name: string; role: 'owner'|'admin'|'member';
+                disabled: boolean; pending: boolean /* 尚未接受邀请 */; createdAt: number; lastLoginAt: number | null }
+```
+
+控制台路由 `/invite/:token`：设置密码并接受邀请。
+
+### 10.2 API Key
+
+`POST /projects/:id/keys` 请求 `{"name","maxLevel"?: Level /* 默认 interact */,"expiresInDays"?: number /* 默认 90，0 = 永不过期 */,"ipAllowlist"?: string[] /* CIDR，空 = 不限 */}`。`ApiKey` 增加 `maxLevel`、`expiresAt: number|null`、`ipAllowlist: string[]`。过期或来源 IP 不在白名单时，MCP 返回 401。
+
+### 10.3 设备
+
+`Device` 增加 `level: Level|null`（当前接入的生效级别）、`pending: {kind, agent, levels, expiresAt} | null`（等待用户审批）、`invited: boolean`。
+
+### 10.4 邀请（让用户扫码接入）
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| GET | `/projects/:id/invites` | — | `{"invites":[DeviceInvite]}` |
+| POST | `/projects/:id/invites` | `{"note","url"?: 默认项目 inviteUrl,"expiresInMinutes"?: 默认 30}` | `DeviceInvite` |
+| DELETE | `/device-invites/:id` | — | `{"ok":true}` |
+
+```ts
+type DeviceInvite = { id: string; note: string; link: string /* url?rwd_invite=token */; expiresAt: number;
+                      usedAt: number | null; deviceId: string | null; createdBy: string }
+```
+
+### 10.5 审计
+
+`GET /audit?project=&device=&actor=&action=&from=&to=&limit=50&before=<id>` → `{"events":[AuditEvent],"nextBefore":<id|null>}`，新的在前。
+
+```ts
+type AuditEvent = { id: number; at: number; projectId: string | null;
+                    actorType: 'member' | 'apikey' | 'device' | 'system'; actorId: string; actorName: string;
+                    action: string; target: string /* 设备码、Key 前缀、成员邮箱等 */; result: 'ok' | 'denied' | 'error';
+                    detail: Record<string, unknown> /* 不含页面内容和参数值 */ }
+```
+
+action 取值：`auth.login`、`auth.login_failed`、`member.invite|update|delete|accept`、`project.create|update|delete|rotate_app_key`、`key.create|revoke`、`invite.create|delete|use`、`attach.request|approve|deny|timeout`、`attach.start|end`、`rpc`（detail：`{method, page, latencyMs, error?}`）、`control.takeover|handback|end`、`device.end`（控制台结束）、`policy.denied`（级别不足被拦截）。审计保留 180 天（`RWD_AUDIT_RETENTION_DAYS`）。
+
+### 10.6 实时推送（SSE）
+
+`GET /stream?project=:id`（cookie 鉴权），`text/event-stream`：
+
+```
+event: device        data: Device              设备状态变化（上线、离线、求助、控制状态、审批中）
+event: timeline      data: {"deviceId", "event": TimelineEvent}
+event: ping          data: {}                  每 25 秒
+```
+
+控制台用它替代 2 秒轮询；断线时退回轮询。
+
+## 11. MCP 新增与变更
+
+- `connect_device` 增加参数 `level?: Level`（默认 interact）。审批模式下会**等待用户在设备上确认**（最长 35 秒），结果里说明批准的级别；被拒绝或超时返回错误。
+- 级别不足的工具直接返回错误「需要 advanced 权限，当前接入级别为 interact」，并记 `policy.denied` 审计。
+- 新工具：
+  - `wait_for_event(kind?, page?, timeoutSec?)`：等待下一条匹配的时间线事件（kind 取 §4 的取值）。
+  - `batch_actions(actions: [{tool, args}], stopOnError?: true)`：按顺序执行多个交互类工具（`click`、`fill`、`type_text`、`press_key`、`select_option`、`hover`、`scroll`、`wait_for`），一次返回所有结果。
+  - `find_elements(text?, role?, name?, limit?, page?)`：observe，调 `rwd.query`，按文字/角色/名称找元素并返回 ref，省去整份快照。
+  - `get_storage(area)`：advanced。
+- `get_network_request` 和 `evaluate_script` 改为 advanced。
+
+## 12. 运维
+
+- `GET /v1/metrics`：Prometheus 文本格式。设置 `RWD_METRICS_TOKEN` 时需要 `Authorization: Bearer`。指标：`rwd_online_devices{project}`、`rwd_connected_pages`、`rwd_attached_agents`、`rwd_rpc_total{method,result}`、`rwd_rpc_duration_seconds`（直方图）、`rwd_ws_connections`、`rwd_http_requests_total{code}`。
+- 数据库：设置 `RWD_DATABASE_URL=postgres://…` 时使用 Postgres，否则使用 `RWD_DATA` 指定的 SQLite。
+- SDK 带版本号的地址 `/v1/sdk/<version>/sdk.js` 长缓存；控制台给出带 `integrity`（SRI，sha384）的接入代码，`GET /v1/api/config` 增加 `sdkVersion`、`sdkIntegrity`。

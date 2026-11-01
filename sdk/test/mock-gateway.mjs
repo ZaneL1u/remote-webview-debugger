@@ -1,17 +1,22 @@
 // A tiny stand-in for the Go gateway: the page side of docs/protocol.md
-// (welcome, heartbeats, control state machine, RPCs, presence) plus static
-// files. Used by the e2e tests in-process; run it directly for manual testing:
+// (welcome, heartbeats, control state machine, RPCs, presence; phase 2:
+// deviceToken / resume / invite, close codes 4401 / 4409 / 4429, levels,
+// welcome.config, attach approval) plus static files. It does not check
+// levels itself, so tests see the page's own enforcement. Used by the e2e tests in-process; run it directly for manual testing:
 //
 //   npm run build && npm run gateway        # http://localhost:8787/demo/platform/
 //   curl localhost:8787/__test/pages
 //   curl -XPOST localhost:8787/__test/rpc -d '{"label":"p1","method":"rwd.snapshot"}'
-//   curl -XPOST localhost:8787/__test/control -d '{"state":"agent"}'
+//   curl -XPOST localhost:8787/__test/control -d '{"state":"agent","level":"interact"}'
+//   curl -XPOST localhost:8787/__test/attach -d '{"deviceId":"…","levels":["observe","interact"]}'
+//   curl -XPOST localhost:8787/__test/config -d '{"confirmSelectors":["#apply"]}'
 
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
+import crypto from 'node:crypto'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const SDK_DIST = path.resolve(here, '../dist')
@@ -81,18 +86,27 @@ function readBody(req) {
   })
 }
 
+const DEFAULT_CONFIG = { helpButton: false, maskSelectors: [], maskPatterns: [], confirmSelectors: [] }
+
+function token(bytes = 32) {
+  return crypto.randomBytes(bytes).toString('base64url')
+}
+
 export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}) {
-  const devices = new Map() // deviceId -> { id, code, control, agent, help, labels, nextLabel, connectNext }
+  const devices = new Map() // deviceId -> { id, code, control, agent, level, help, labels, nextLabel, connectNext, token, invited }
   const pages = new Map() // pageId -> page record
   const received = [] // every message from pages: { pageId, label, msg, at }
   const presence = [] // presence request bodies
   const waiters = new Set()
+  const attaches = new Map() // requestId -> { pages, resolve, timer }
+  const invites = new Set()
+  const opts = { config: { ...DEFAULT_CONFIG }, quotaFull: false }
   let rpcSeq = 0
 
   function device(id) {
     let d = devices.get(id)
     if (!d) {
-      d = { id, code: newCode(), control: 'none', agent: null, help: false, labels: new Map(), nextLabel: 1, connectNext: false }
+      d = { id, code: newCode(), control: 'none', agent: null, level: null, help: false, labels: new Map(), nextLabel: 1, connectNext: false, token: null, invited: false }
       devices.set(id, d)
     }
     return d
@@ -130,17 +144,19 @@ export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}
   function broadcastControl(d) {
     for (const p of pages.values()) {
       if (p.deviceId === d.id && p.connected) {
-        sendTo(p, { t: 'control', state: d.control, agent: d.agent ? { name: d.agent } : null })
+        sendTo(p, { t: 'control', state: d.control, agent: d.agent ? { name: d.agent } : null, level: d.level })
       }
     }
   }
 
-  function setControl(deviceId, state, agent = '测试 Agent') {
+  /** level: undefined keeps the current one; null = not sent (phase 1 gateway). */
+  function setControl(deviceId, state, agent = '测试 Agent', level) {
     const ids = deviceId ? [deviceId] : [...devices.keys()]
     for (const id of ids) {
       const d = device(id)
       d.control = state
       d.agent = state === 'none' ? null : agent
+      d.level = state === 'none' ? null : level === undefined ? d.level : level
       broadcastControl(d)
     }
   }
@@ -179,12 +195,65 @@ export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}
     })
   }
 
+  /** The page the user most likely looks at: connected, visible, latest. */
+  function foreground(deviceId) {
+    let best = null
+    for (const p of pages.values()) {
+      if (p.deviceId !== deviceId || !p.connected) continue
+      if (!best || (p.visibility === 'visible' && best.visibility !== 'visible') || (p.visibility === best.visibility && p.connectedAt >= best.connectedAt)) best = p
+    }
+    return best
+  }
+
+  /**
+   * Ask the device to approve an agent (§9.2). Resolves with the chosen level,
+   * null (refused) or 'timeout' (attach_cancel sent). toAll: send to every
+   * connected page of the device instead of the foreground one.
+   */
+  function requestAttach(deviceId, { agent = '客服机器人', keyHint = '…a91f', levels = ['observe', 'interact'], expiresInSec = 30, toAll = false } = {}) {
+    const requestId = token(9)
+    const targets = toAll ? [...pages.values()].filter(p => p.deviceId === deviceId && p.connected) : [foreground(deviceId)].filter(Boolean)
+    const decision = new Promise(resolve => {
+      const entry = { pages: targets, deviceId, agent, resolve }
+      entry.timer = setTimeout(() => {
+        attaches.delete(requestId)
+        for (const p of targets) sendTo(p, { t: 'attach_cancel', requestId })
+        resolve('timeout')
+      }, expiresInSec * 1000 + 500)
+      attaches.set(requestId, entry)
+    })
+    for (const p of targets) sendTo(p, { t: 'attach_request', requestId, agent: { name: agent, keyHint }, levels, expiresInSec })
+    return { requestId, decision, pages: targets.map(p => p.pageId) }
+  }
+
+  function cancelAttach(requestId) {
+    const entry = attaches.get(requestId)
+    if (!entry) return
+    attaches.delete(requestId)
+    clearTimeout(entry.timer)
+    for (const p of entry.pages) sendTo(p, { t: 'attach_cancel', requestId })
+    entry.resolve('cancelled')
+  }
+
   function onPageMessage(ws, state, msg) {
     if (msg.t === 'hello') {
       clearTimeout(state.helloTimer)
+      if (opts.quotaFull) return ws.close(4429, 'quota')
       const d = device(msg.deviceId)
-      if (!d.labels.has(msg.pageId)) d.labels.set(msg.pageId, 'p' + d.nextLabel++)
+      let newToken = null
+      if (!d.token) {
+        d.token = newToken = token()
+      } else if (msg.deviceToken !== d.token) {
+        return ws.close(4401, 'bad device token')
+      }
       const old = pages.get(msg.pageId)
+      if (old && old.resume && msg.resume !== old.resume) return ws.close(4409, 'resume mismatch')
+      if (msg.invite && invites.has(msg.invite)) {
+        invites.delete(msg.invite)
+        d.invited = true
+        d.help = true
+      }
+      if (!d.labels.has(msg.pageId)) d.labels.set(msg.pageId, 'p' + d.nextLabel++)
       if (old && old.ws && old.ws !== ws) old.ws.close(4000, 'replaced')
       const page = {
         pageId: msg.pageId,
@@ -200,17 +269,24 @@ export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}
         connected: true,
         pending: new Map(),
         connects: (old ? old.connects : 0) + 1,
+        connectedAt: Date.now(),
+        resume: token(16),
       }
       pages.set(msg.pageId, page)
       state.page = page
       if (msg.help) d.help = true
-      sendTo(page, {
+      const welcome = {
         t: 'welcome',
         deviceCode: d.code,
         label: page.label,
         control: { state: d.control, agent: d.agent ? { name: d.agent } : null },
         help: d.help,
-      })
+        resume: page.resume,
+        level: d.level,
+        config: opts.config,
+      }
+      if (newToken) welcome.deviceToken = newToken
+      sendTo(page, welcome)
       return
     }
     const page = state.page
@@ -237,9 +313,19 @@ export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}
         else if (msg.action === 'end') {
           d.control = 'none'
           d.agent = null
+          d.level = null
         }
         broadcastControl(d)
         break
+      case 'attach_decision': {
+        const entry = attaches.get(msg.requestId)
+        if (!entry) break
+        attaches.delete(msg.requestId)
+        clearTimeout(entry.timer)
+        if (msg.level) setControl(entry.deviceId, 'observe', entry.agent, msg.level)
+        entry.resolve(msg.level || null)
+        break
+      }
     }
   }
 
@@ -293,8 +379,19 @@ export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}
       return res.end(JSON.stringify(reply, null, 2))
     }
     if (p === '/__test/control' && req.method === 'POST') {
-      const { deviceId, state, agent } = JSON.parse((await readBody(req)) || '{}')
-      setControl(deviceId, state, agent)
+      const { deviceId, state, agent, level } = JSON.parse((await readBody(req)) || '{}')
+      setControl(deviceId, state, agent, level)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end('{"ok":true}')
+    }
+    if (p === '/__test/attach' && req.method === 'POST') {
+      const { deviceId, ...rest } = JSON.parse((await readBody(req)) || '{}')
+      const result = await requestAttach(deviceId, rest).decision
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ result }))
+    }
+    if (p === '/__test/config' && req.method === 'POST') {
+      opts.config = { ...DEFAULT_CONFIG, ...JSON.parse((await readBody(req)) || '{}') }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       return res.end('{"ok":true}')
     }
@@ -352,6 +449,7 @@ export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}
       visibility: p.visibility,
       connected: p.connected,
       connects: p.connects,
+      level: device(p.deviceId).level,
     }))
   }
 
@@ -370,6 +468,25 @@ export async function startGateway({ port = 0, hbMs = 25_000, log = false } = {}
     rpc,
     setControl,
     waitFor,
+    requestAttach,
+    cancelAttach,
+    /** welcome.config for pages that connect from now on (merged into the defaults). */
+    setConfig(config) {
+      opts.config = { ...DEFAULT_CONFIG, ...config }
+    },
+    /** Refuse every hello with 4429 while on. */
+    setQuotaFull(on) {
+      opts.quotaFull = !!on
+    },
+    /** A device invite token (§9.1) the next hello may carry. */
+    addInvite(t) {
+      invites.add(t)
+    },
+    /** Close a page's socket with a code (as the real gateway would). */
+    closePage(pageId, code, reason = '') {
+      const p = pages.get(pageId)
+      if (p && p.ws) p.ws.close(code, reason)
+    },
     /** Messages of a given type (optionally from one page). */
     messages(t, pageId) {
       return received.filter(r => r.msg.t === t && (!pageId || r.pageId === pageId)).map(r => r.msg)

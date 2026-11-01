@@ -8,6 +8,8 @@ import { read, write } from './ids'
 //   overlay   full-screen, transparent, swallows input in `agent` state
 //   glow      edge glow: breathing blue (agent), static amber (user)
 //   hl        brief outline around the element an agent action targets
+//   dialog    approval / confirmation (attach request, sensitive action);
+//             only trusted taps count, buttons arm after a short delay
 
 export type ControlState = 'none' | 'observe' | 'agent' | 'user'
 export type LinkView = 'connecting' | 'online' | 'offline'
@@ -18,8 +20,28 @@ export interface UiOptions {
   onControl(action: 'takeover' | 'handback' | 'end'): void
 }
 
+export interface DialogSpec {
+  title: string
+  text: string
+  hint?: string
+  choices?: { value: string; label: string }[]
+  /** Preselected choice. */
+  choice?: string
+  okText: string
+  cancelText: string
+  expiresAt: number
+  /** ok: allowed (with the chosen value), or denied. */
+  onDecide(ok: boolean, choice?: string): void
+}
+
+export interface DialogHandle {
+  close(): void
+}
+
 const POS_KEY = 'rwd:pill'
 const EDGE = 8
+// A tap that started before the dialog appeared must not answer it.
+const ARM_MS = 400
 
 const CSS = `
 :host { all: initial; }
@@ -75,6 +97,31 @@ const CSS = `
   outline: 2px solid #4c8dff; outline-offset: 1px; background: rgba(76, 141, 255, .14);
   transition: opacity .2s ease;
 }
+.scrim {
+  position: fixed; z-index: 4; top: 0; right: 0; bottom: 0; left: 0;
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+  background: rgba(0, 0, 0, .38); pointer-events: auto; touch-action: none;
+}
+.dlg {
+  width: 100%; max-width: 320px; padding: 18px 16px 14px; border-radius: 14px;
+  background: #fff; color: #1d1d1f; box-shadow: 0 10px 40px rgba(0, 0, 0, .3);
+  font: 14px/20px -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  user-select: none; -webkit-user-select: none;
+}
+.dlg h3 { margin: 0 0 6px; font-size: 16px; line-height: 22px; font-weight: 600; }
+.dlg p { margin: 0; word-break: break-word; }
+.dlg .hint, .dlg .count { margin-top: 4px; color: #6e6e73; font-size: 12px; line-height: 16px; }
+.choices { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.dlg button {
+  margin: 0; font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.choice { padding: 8px 10px; border: 1px solid #d2d2d7; border-radius: 10px; background: #fff; text-align: left; }
+.choice.on { border-color: #4c8dff; background: rgba(76, 141, 255, .1); }
+.acts { display: flex; gap: 8px; margin-top: 14px; }
+.acts button { flex: 1; padding: 10px; border: 0; border-radius: 10px; font-weight: 600; }
+.acts .deny { background: #f2f2f7; }
+.acts .allow { background: #4c8dff; color: #fff; }
+.dlg button[disabled] { opacity: .5; }
 @keyframes rwd-breathe { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .agent .glow, .agent .dot { animation: none; opacity: .9; }
@@ -92,6 +139,7 @@ export class Ui {
   private code = ''
   private help = false
   private dragged = false
+  private dialogs: HTMLElement[] = []
 
   constructor(private opts: UiOptions) {
     const host = document.createElement('div')
@@ -128,10 +176,98 @@ export class Ui {
     this.host.remove()
   }
 
-  /** Whether an event belongs to our pill (its buttons must keep working). */
+  /** Whether an event belongs to our pill or a dialog (they must keep working). */
   isOwnControl(e: Event) {
     const path = e.composedPath ? e.composedPath() : []
-    return path.indexOf(this.pill) >= 0
+    if (path.indexOf(this.pill) >= 0) return true
+    for (const d of this.dialogs) if (path.indexOf(d) >= 0) return true
+    return false
+  }
+
+  setHelpButton(on: boolean) {
+    if (this.opts.helpButton === on) return
+    this.opts.helpButton = on
+    this.render()
+  }
+
+  /** A modal question; the caller enforces the deadline and closes it. */
+  dialog(spec: DialogSpec): DialogHandle {
+    const scrim = document.createElement('div')
+    scrim.className = 'scrim'
+    const box = document.createElement('div')
+    box.className = 'dlg'
+    box.setAttribute('role', 'dialog')
+    scrim.appendChild(box)
+    const el = (tag: string, cls: string, text: string, parent: HTMLElement = box) => {
+      const node = document.createElement(tag)
+      if (cls) node.className = cls
+      node.textContent = text
+      parent.appendChild(node)
+      return node
+    }
+    el('h3', '', spec.title)
+    el('p', '', spec.text)
+    if (spec.hint) el('p', 'hint', spec.hint)
+    let choice = spec.choice
+    const choiceButtons: HTMLElement[] = []
+    if (spec.choices && spec.choices.length) {
+      const list = el('div', 'choices', '')
+      for (const c of spec.choices) {
+        const b = el('button', 'choice', c.label, list) as HTMLButtonElement
+        b.type = 'button'
+        b.setAttribute('data-choice', c.value)
+        choiceButtons.push(b)
+      }
+    }
+    const count = el('p', 'count', '')
+    const acts = el('div', 'acts', '')
+    const deny = el('button', 'deny', spec.cancelText, acts) as HTMLButtonElement
+    const allow = el('button', 'allow', spec.okText, acts) as HTMLButtonElement
+    const buttons = [deny, allow].concat(choiceButtons as HTMLButtonElement[])
+    for (const b of buttons) {
+      b.type = 'button'
+      b.disabled = true
+    }
+    const paint = () => {
+      for (const b of choiceButtons) b.className = b.getAttribute('data-choice') === choice ? 'choice on' : 'choice'
+      const left = Math.max(0, Math.ceil((spec.expiresAt - Date.now()) / 1000))
+      count.textContent = `${left} 秒后自动拒绝`
+    }
+    paint()
+    const ticker = setInterval(paint, 1000)
+    const arm = setTimeout(() => {
+      for (const b of buttons) b.disabled = false
+    }, ARM_MS)
+
+    let open = true
+    const close = () => {
+      if (!open) return
+      open = false
+      clearInterval(ticker)
+      clearTimeout(arm)
+      scrim.remove()
+      const i = this.dialogs.indexOf(scrim)
+      if (i >= 0) this.dialogs.splice(i, 1)
+    }
+    scrim.addEventListener('click', e => {
+      e.stopPropagation()
+      // Only real taps: the agent's synthesized clicks (and page scripts'
+      // element.click()) are untrusted.
+      if (!e.isTrusted || !open) return
+      const target = e.target as Element
+      const b = target && target.closest ? (target.closest('button') as HTMLButtonElement | null) : null
+      if (!b || b.disabled) return
+      if (b.hasAttribute('data-choice')) {
+        choice = b.getAttribute('data-choice') || undefined
+        paint()
+        return
+      }
+      close()
+      spec.onDecide(b === allow, choice)
+    })
+    this.dialogs.push(scrim)
+    this.frame.appendChild(scrim)
+    return { close }
   }
 
   setLink(link: LinkView, code?: string) {

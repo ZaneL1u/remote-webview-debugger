@@ -11,9 +11,12 @@ import { AppShell } from '@/components/app-shell'
 import { NotFound, RouteError } from '@/components/route-states'
 import { ApiError } from '@/lib/api'
 import { meQuery } from '@/lib/queries'
+import { AuditPage } from '@/routes/audit'
 import { DeviceDetailPage } from '@/routes/device-detail'
+import { AcceptInvitePage } from '@/routes/invite'
 import { LoginPage } from '@/routes/login'
-import { ProjectDetailPage, type ProjectTab } from '@/routes/project-detail'
+import { MembersPage } from '@/routes/members'
+import { ProjectDetailPage, projectTabs, type ProjectTab } from '@/routes/project-detail'
 import { ProjectsPage } from '@/routes/projects'
 
 type RouterContext = { queryClient: QueryClient }
@@ -32,9 +35,16 @@ const loginRoute = createRoute({
   beforeLoad: async ({ context, search }) => {
     // Already signed in: skip the login form.
     const me = await context.queryClient.fetchQuery(meQuery).catch(() => null)
-    if (me?.admin) throw redirect({ to: search.redirect ?? '/', replace: true })
+    if (me) throw redirect({ to: search.redirect ?? '/', replace: true })
   },
   component: LoginPage,
+})
+
+// Public: a member invited by the owner sets a password here (docs/protocol.md section 10.1).
+const inviteRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/invite/$token',
+  component: AcceptInvitePage,
 })
 
 const authRoute = createRoute({
@@ -60,13 +70,11 @@ const projectsRoute = createRoute({
   component: ProjectsPage,
 })
 
-const tabs: ProjectTab[] = ['integration', 'devices', 'keys', 'settings']
-
 const projectRoute = createRoute({
   getParentRoute: () => authRoute,
   path: '/projects/$projectId',
   validateSearch: (search: Record<string, unknown>): { tab?: ProjectTab } => ({
-    tab: tabs.includes(search.tab as ProjectTab) ? (search.tab as ProjectTab) : undefined,
+    tab: projectTabs.includes(search.tab as ProjectTab) ? (search.tab as ProjectTab) : undefined,
   }),
   component: ProjectDetailPage,
 })
@@ -77,7 +85,23 @@ const deviceRoute = createRoute({
   component: DeviceDetailPage,
 })
 
-const routeTree = rootRoute.addChildren([loginRoute, authRoute.addChildren([projectsRoute, projectRoute, deviceRoute])])
+const membersRoute = createRoute({
+  getParentRoute: () => authRoute,
+  path: '/members',
+  component: MembersPage,
+})
+
+const auditRoute = createRoute({
+  getParentRoute: () => authRoute,
+  path: '/audit',
+  component: AuditPage,
+})
+
+const routeTree = rootRoute.addChildren([
+  loginRoute,
+  inviteRoute,
+  authRoute.addChildren([projectsRoute, projectRoute, deviceRoute, membersRoute, auditRoute]),
+])
 
 export function createAppRouter(queryClient: QueryClient) {
   return createRouter({

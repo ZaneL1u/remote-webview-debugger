@@ -30,11 +30,25 @@ const viewports = [
   { name: 'mobile', viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
 ]
 
-// 401s on /me (before login) and on a deliberately wrong password are expected.
+// Deliberate failures: 401 on /me before login and on a wrong password, 503 on the SSE stream while the
+// mock has it switched off, 400 on a wrong current password, 404 on a bogus member invite.
+const expectedFailures = [
+  [401, /\/v1\/api\/me$/],
+  [401, /\/v1\/api\/auth\/login$/],
+  [503, /\/v1\/api\/stream\?/],
+  [400, /\/v1\/api\/me\/password$/],
+  [404, /\/v1\/api\/invites\/[^/]+$/],
+]
 function isExpected(msg) {
   const url = msg.location()?.url ?? ''
-  return /status of 401/.test(msg.text()) && (/\/v1\/api\/me$/.test(url) || /\/v1\/api\/auth\/login$/.test(url))
+  return expectedFailures.some(([status, re]) => msg.text().includes(`status of ${status}`) && re.test(url))
 }
+
+async function mockSse(down) {
+  await fetch(`${base}/__mock/sse?down=${down ? 1 : 0}`, { method: 'POST' })
+}
+
+const visible = (locator) => locator.filter({ visible: true }).first()
 
 async function newPage(vp, colorScheme = 'light') {
   const ctx = await browser.newContext({ ...vp, colorScheme, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' })
@@ -55,13 +69,20 @@ async function shot(page, name, { fullPage = true } = {}) {
   shots.push(file)
 }
 
-async function login(page) {
+async function login(page, email = 'admin@example.com', password = 'admin') {
   await page.goto(`${base}/`)
   await page.waitForURL(/\/login/)
-  await page.getByLabel('密码').fill('admin')
+  await page.getByLabel('邮箱').fill(email)
+  await page.getByLabel('密码').fill(password)
   await page.getByRole('button', { name: '登录' }).click()
   await page.waitForURL(`${base}/`)
   await page.getByRole('heading', { name: '项目' }).waitFor()
+}
+
+async function logout(page) {
+  await page.getByRole('button', { name: '账号菜单' }).click()
+  await page.getByRole('menuitem', { name: '退出登录' }).click()
+  await page.waitForURL(/\/login/)
 }
 
 async function run(vp) {
@@ -73,9 +94,10 @@ async function run(vp) {
   await page.waitForURL(/\/login\?redirect=/)
   await page.getByLabel('密码').waitFor()
   await shot(page, `${n}-01-login`)
+  await page.getByLabel('邮箱').fill('admin@example.com')
   await page.getByLabel('密码').fill('wrong')
   await page.getByRole('button', { name: '登录' }).click()
-  await page.getByText('密码不正确').waitFor()
+  await page.getByText('邮箱或密码不正确').waitFor()
   await shot(page, `${n}-02-login-error`)
   await page.goto(`${base}/`)
   await login(page)
@@ -117,6 +139,12 @@ async function run(vp) {
   await page.getByRole('tab', { name: 'Android（Kotlin）' }).click()
   await page.getByText('addDocumentStartJavaScript(webView').waitFor()
 
+  // pinned SDK version with SRI (section 12)
+  await page.getByRole('tab', { name: 'H5 页面' }).click()
+  await page.getByRole('button', { name: /固定版本/ }).click()
+  await page.getByText(/integrity="sha384-/).waitFor()
+  await shot(page, `${n}-09b-integration-pinned`)
+
   // copy to clipboard toast
   await page.getByRole('button', { name: '复制' }).first().click()
   await page.getByText('已复制到剪贴板').filter({ visible: true }).first().waitFor()
@@ -142,19 +170,69 @@ async function run(vp) {
   await page.getByText('商城 App').click()
   await page.getByRole('tab', { name: '设备' }).waitFor()
   await page.getByText('求助中').filter({ visible: true }).first().waitFor()
+  await visible(page.getByText('等待用户确认')).waitFor()
+  await visible(page.getByText('邀请接入')).waitFor()
+  await visible(page.locator('[data-stream="live"]')).waitFor({ timeout: 15_000 })
   await shot(page, `${n}-11-devices`)
   await page.getByRole('radio', { name: '全部' }).or(page.getByRole('button', { name: '全部' })).first().click()
   await page.waitForTimeout(600)
   await shot(page, `${n}-12-devices-all`)
 
+  // SSE down -> polling fallback indicator -> back to live
+  await mockSse(true)
+  await visible(page.locator('[data-stream="down"]')).waitFor({ timeout: 15_000 })
+  await shot(page, `${n}-12b-devices-polling`, { fullPage: false })
+  await mockSse(false)
+  await visible(page.locator('[data-stream="live"]')).waitFor({ timeout: 40_000 })
+
+  // device waiting for the user's approval
+  await (n === 'desktop' ? page.locator('tr', { hasText: '等待用户确认' }) : page.locator('li a', { hasText: '等待用户确认' })).first().click()
+  await page.waitForURL(/\/devices\//)
+  await page.getByText(/申请接入，等待用户在设备上确认/).waitFor()
+  await shot(page, `${n}-12c-device-pending`)
+  await page.goBack()
+
+  // 12d. device invites
+  await page.getByRole('tab', { name: '邀请' }).click()
+  await visible(page.getByText('工单 #4821 支付后页面空白')).waitFor()
+  await shot(page, `${n}-12d-invites`)
+  await page.getByRole('button', { name: '创建邀请' }).first().click()
+  await page.getByLabel('备注').fill(`工单 #5001 ${n} 无法下单`)
+  await page.getByRole('button', { name: '2 小时' }).click()
+  await shot(page, `${n}-12e-invite-create`, { fullPage: false })
+  await page.getByRole('button', { name: '生成邀请' }).click()
+  await page.getByText('邀请二维码').waitFor()
+  await page.getByTestId('qr-code').waitFor()
+  await shot(page, `${n}-12f-invite-qr`, { fullPage: false })
+  await page.getByRole('button', { name: '完成' }).click()
+  await page.getByText('邀请二维码').waitFor({ state: 'detached' })
+  await visible(page.getByText(`工单 #5001 ${n} 无法下单`)).waitFor()
+  // delete the expired invite (desktop) / the new one (mobile)
+  const toDelete = n === 'desktop' ? '工单 #4702 地址保存失败' : `工单 #5001 ${n} 无法下单`
+  await page.locator('li', { hasText: toDelete }).getByRole('button', { name: '删除邀请' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '删除' }).click()
+  await visible(page.getByText('邀请已删除')).waitFor()
+
   // 7. API keys
   await page.getByRole('tab', { name: 'API Key' }).click()
   await page.getByText('客服机器人').filter({ visible: true }).first().waitFor()
   await shot(page, `${n}-13-keys`)
+  await visible(page.getByText('已过期')).waitFor()
   await page.getByRole('button', { name: '创建 Key' }).first().click()
   await page.getByLabel('名称').fill('排障 agent')
+  await page.getByRole('dialog').getByText('高级', { exact: true }).click()
+  await page.getByText(/高级级别可以在用户页面里执行任意 JS/).waitFor()
+  await page.getByRole('button', { name: '永不过期' }).click()
+  await page.getByText(/永不过期的 Key 一旦泄露/).waitFor()
+  await page.getByLabel(/IP 白名单/).fill('203.0.113.0/24\n10.0.0.300')
+  await page.getByRole('button', { name: '创建', exact: true }).click()
+  await page.getByText(/IP 白名单格式不正确：10.0.0.300/).waitFor()
+  await shot(page, `${n}-14a-key-create-form`, { fullPage: false })
+  await page.getByLabel(/IP 白名单/).fill('203.0.113.0/24\n198.51.100.7')
+  await page.getByRole('button', { name: '30 天' }).click()
   await page.getByRole('button', { name: '创建', exact: true }).click()
   await page.getByText('这是唯一一次显示完整 Key').waitFor()
+  await page.getByRole('dialog').getByText('203.0.113.0/24').waitFor()
   await shot(page, `${n}-14-key-created`, { fullPage: false })
   // pressing Escape must not close the dialog while the plaintext key is shown
   await page.keyboard.press('Escape')
@@ -172,7 +250,34 @@ async function run(vp) {
   // 8. settings
   await page.getByRole('tab', { name: '设置' }).click()
   await page.getByText('删除项目').filter({ visible: true }).first().waitFor()
+  await page.getByText('接入策略', { exact: true }).waitFor()
   await shot(page, `${n}-16-settings`)
+  // invalid selector is flagged immediately
+  const maskSelectors = page.getByLabel('遮盖元素（CSS 选择器）')
+  await maskSelectors.fill('.user-phone\n##bad')
+  await page.getByText(/不是合法的 CSS 选择器：##bad/).waitFor()
+  await maskSelectors.fill('.user-phone\n[name="idCard"]')
+  // add a preset, then a rule with an unsupported regex
+  const idPreset = page.getByRole('button', { name: '身份证号' })
+  if (await idPreset.isEnabled()) await idPreset.click()
+  await page.getByRole('button', { name: '添加规则' }).click()
+  await page.getByLabel(/条规则名称/).last().fill(`订单号 ${n}`)
+  await page.getByLabel(/条规则正则/).last().fill('(?<=NO\\.)\\d+')
+  await page.getByText(/^不支持环视/).waitFor()
+  await page.getByText('有未保存的更改').waitFor()
+  await page.getByRole('button', { name: '保存策略' }).click()
+  await visible(page.getByText('有设置不正确')).waitFor()
+  await page.getByRole('heading', { name: '隐私遮盖' }).scrollIntoViewIfNeeded()
+  await shot(page, `${n}-16b-policy-invalid`, { fullPage: false })
+  await page.getByLabel(/条规则正则/).last().fill(`${n === 'desktop' ? 'D' : 'M'}\\d{8}`)
+  await page.getByText(/^不支持环视/).waitFor({ state: 'detached' })
+  await page.getByRole('heading', { name: '求助入口' }).scrollIntoViewIfNeeded()
+  await page.getByText('指定用户', { exact: true }).click()
+  await page.getByLabel('允许的 userId').fill('u_20391\nu_77812')
+  await page.getByRole('button', { name: '保存策略' }).click()
+  await visible(page.getByText('接入策略已保存')).waitFor()
+  await page.getByText('所有更改已保存').waitFor()
+  await shot(page, `${n}-16c-policy-saved`)
 
   // 9. device detail (the device asking for help)
   await page.getByRole('tab', { name: '设备' }).click()
@@ -206,6 +311,58 @@ async function run(vp) {
   await page.getByRole('alertdialog').getByRole('button', { name: '结束调试' }).click()
   await page.getByText('已结束调试').filter({ visible: true }).first().waitFor()
 
+  // 9b. project audit log: filter, expand, load more
+  await page.goBack()
+  await page.getByRole('tab', { name: '审计' }).click()
+  const auditList = page.getByRole('list', { name: '审计记录' })
+  await auditList.waitFor()
+  await shot(page, `${n}-19b-audit`)
+  await page.getByLabel('操作类型').selectOption('rpc')
+  await page.getByText('清除筛选').first().waitFor()
+  await visible(auditList.getByText('页面操作')).waitFor()
+  await auditList.getByRole('button').first().click()
+  await page.getByText('记录 ID').waitFor()
+  await shot(page, `${n}-19c-audit-filtered`)
+  const before = await auditList.locator(':scope > li').count()
+  await page.getByRole('button', { name: '加载更多' }).click()
+  await page.waitForFunction(
+    ([sel, count]) => document.querySelectorAll(sel).length > count,
+    ['ul[aria-label="审计记录"] > li', before],
+  )
+
+  // 9c. organization-wide audit
+  await page.goto(`${base}/audit`)
+  await page.getByRole('heading', { name: '审计日志' }).waitFor()
+  await page.getByRole('list', { name: '审计记录' }).waitFor()
+  await page.getByLabel('项目', { exact: true }).selectOption({ label: '商城 App' })
+  await page.waitForTimeout(500)
+  await shot(page, `${n}-19d-audit-org`)
+
+  // 9d. members: invite (link + QR), change role, disable, enable, delete
+  await page.goto(`${base}/members`)
+  await page.getByRole('heading', { name: '成员', exact: true }).waitFor()
+  await visible(page.getByText('support@example.com')).waitFor()
+  await shot(page, `${n}-19e-members`)
+  const inviteUrl = await inviteMember(page, `new-${n}@example.com`, `测试成员 ${n}`, '成员', `${n}-19f-member-invited`)
+  await inviteMember(page, `tmp-${n}@example.com`, `临时成员 ${n}`, '成员')
+  const tmpRow = n === 'desktop' ? page.locator('tr', { hasText: `tmp-${n}@example.com` }) : page.locator('li', { hasText: `tmp-${n}@example.com` })
+  await tmpRow.getByRole('button', { name: /修改「.*」的角色/ }).click()
+  await page.getByRole('menuitemradio', { name: /^管理员/ }).waitFor()
+  await shot(page, `${n}-19g-member-role-menu`, { fullPage: false })
+  await page.getByRole('menuitemradio', { name: /^管理员/ }).click()
+  await visible(page.getByText(`已把「临时成员 ${n}」设为管理员`)).waitFor()
+  await tmpRow.getByRole('button', { name: '停用' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '停用' }).click()
+  await visible(page.getByText(`已停用「临时成员 ${n}」`)).waitFor()
+  await tmpRow.getByRole('button', { name: '启用' }).click()
+  await visible(page.getByText(`已启用「临时成员 ${n}」`)).waitFor()
+  await tmpRow.getByRole('button', { name: /删除「/ }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '删除' }).click()
+  await visible(page.getByText(`已删除「临时成员 ${n}」`)).waitFor()
+
+  // 9e. the invited member accepts in a fresh browser and lands as a read-only member
+  await acceptInvite(vp, inviteUrl, n)
+
   // 10. unknown route
   await page.goto(`${base}/nope`)
   await page.getByText('页面不存在').waitFor()
@@ -213,8 +370,79 @@ async function run(vp) {
 
   // 11. logout -> back to login, protected page redirects
   await page.goto(`${base}/`)
-  await page.getByRole('button', { name: '退出登录' }).click()
-  await page.waitForURL(/\/login/)
+  await logout(page)
+
+  await ctx.close()
+}
+
+async function inviteMember(page, email, name, roleLabel, shotName) {
+  await page.getByRole('button', { name: '邀请成员' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('邮箱').fill(email)
+  await dialog.getByLabel('名字').fill(name)
+  await dialog.getByText(roleLabel, { exact: true }).click()
+  await dialog.getByRole('button', { name: '生成邀请链接' }).click()
+  await page.getByText('邀请链接已生成').waitFor()
+  await page.getByTestId('qr-code').waitFor()
+  const url = (await dialog.locator('pre code').innerText()).trim()
+  if (shotName) await shot(page, shotName, { fullPage: false })
+  await page.getByRole('button', { name: '我已复制，关闭' }).click()
+  await page.getByText('邀请链接已生成').waitFor({ state: 'detached' })
+  return url
+}
+
+async function acceptInvite(vp, inviteUrl, n) {
+  const { ctx, page } = await newPage(vp)
+
+  // a bogus token first
+  await page.goto(`${base}/invite/not-a-token`)
+  await page.getByText('邀请链接无效或已过期').waitFor()
+  await shot(page, `${n}-21-invite-invalid`, { fullPage: false })
+
+  await page.goto(inviteUrl)
+  await page.getByText('设置你的账号').waitFor()
+  await shot(page, `${n}-22-invite-accept`)
+  await page.getByLabel('密码', { exact: true }).fill('member-pass-1')
+  await page.getByLabel('确认密码').fill('member-pass-2')
+  await page.getByRole('button', { name: '接受邀请并登录' }).click()
+  await page.getByText('两次输入的密码不一致').waitFor()
+  await page.getByLabel('确认密码').fill('member-pass-1')
+  await page.getByRole('button', { name: '接受邀请并登录' }).click()
+  await page.waitForURL(`${base}/`)
+  await page.getByRole('heading', { name: '项目' }).waitFor()
+  await page.getByText('商城 App').waitFor()
+  if (await page.getByRole('button', { name: '新建项目' }).count()) throw new Error('member should not see 新建项目')
+  await shot(page, `${n}-23-member-projects`)
+
+  // read-only policy, no destructive cards, keys without create/revoke
+  await page.getByText('商城 App').click()
+  await page.getByRole('tab', { name: '设置' }).click()
+  await page.getByText('你的角色只能查看接入策略').waitFor()
+  if (await page.getByText('删除项目').count()) throw new Error('member should not see 删除项目')
+  await shot(page, `${n}-24-member-settings`)
+  await page.getByRole('tab', { name: 'API Key' }).click()
+  await page.getByText(/你的角色只能查看 Key/).waitFor()
+  if (await page.getByRole('button', { name: '创建 Key' }).count()) throw new Error('member should not see 创建 Key')
+
+  // members page is not for members
+  await page.goto(`${base}/members`)
+  await page.getByText('没有权限').waitFor()
+  await shot(page, `${n}-25-member-forbidden`, { fullPage: false })
+
+  // change own password (wrong current password first)
+  await page.getByRole('button', { name: '账号菜单' }).click()
+  await page.getByRole('menuitem', { name: '修改密码' }).click()
+  await page.getByLabel('当前密码').fill('nope-nope')
+  await page.getByLabel('新密码', { exact: true }).fill('member-pass-new')
+  await page.getByLabel('确认新密码').fill('member-pass-new')
+  await page.getByRole('dialog').getByRole('button', { name: '修改密码' }).click()
+  await page.getByText('当前密码不正确').waitFor()
+  await shot(page, `${n}-26-change-password`, { fullPage: false })
+  await page.getByLabel('当前密码').fill('member-pass-1')
+  await page.getByRole('dialog').getByRole('button', { name: '修改密码' }).click()
+  await visible(page.getByText('密码已修改')).waitFor()
+  await logout(page)
+  await login(page, `new-${n}@example.com`, 'member-pass-new')
 
   await ctx.close()
 }
@@ -234,6 +462,26 @@ async function runDark(vp) {
   await (vp.name === 'desktop' ? page.locator('tr', { hasText: '求助中' }) : page.locator('li a', { hasText: '求助中' })).first().click()
   await page.getByText('时间线').waitFor()
   await shot(page, `${vp.name}-dark-device-detail`)
+  await page.goBack()
+  await page.getByRole('tab', { name: '设置' }).click()
+  await page.getByText('接入策略', { exact: true }).waitFor()
+  await shot(page, `${vp.name}-dark-settings`)
+  await page.getByRole('tab', { name: '邀请' }).click()
+  await visible(page.getByText('工单 #4821 支付后页面空白')).waitFor()
+  await page.locator('li', { hasText: '工单 #4821 支付后页面空白' }).getByRole('button', { name: '二维码' }).click()
+  await page.getByTestId('qr-code').waitFor()
+  await shot(page, `${vp.name}-dark-invite-qr`, { fullPage: false })
+  await page.getByRole('button', { name: '完成' }).click()
+  await page.getByRole('tab', { name: 'API Key' }).click()
+  await visible(page.getByText('已过期')).waitFor()
+  await shot(page, `${vp.name}-dark-keys`)
+  await page.getByRole('tab', { name: '审计' }).click()
+  await page.getByRole('list', { name: '审计记录' }).getByRole('button').first().click()
+  await page.getByText('记录 ID').waitFor()
+  await shot(page, `${vp.name}-dark-audit`)
+  await page.goto(`${base}/members`)
+  await visible(page.getByText('support@example.com')).waitFor()
+  await shot(page, `${vp.name}-dark-members`)
   await ctx.close()
 }
 

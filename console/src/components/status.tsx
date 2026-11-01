@@ -1,8 +1,9 @@
-import { BotIcon, EyeIcon, HandIcon, LifeBuoyIcon, MoonIcon } from 'lucide-react'
+import { BotIcon, EyeIcon, HandIcon, HourglassIcon, LifeBuoyIcon, MoonIcon, QrCodeIcon, ShieldIcon } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { controlLabels } from '@/lib/format'
-import type { ControlState } from '@/lib/types'
+import { levelMeta } from '@/lib/policy'
+import type { ControlState, Level, PendingApproval } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 export function OnlineDot({ online, className }: { online: boolean; className?: string }) {
@@ -63,6 +64,46 @@ export function HelpBadge() {
     <Badge variant="destructive" className="animate-pulse">
       <LifeBuoyIcon />
       求助中
+    </Badge>
+  )
+}
+
+/** Permission level of an attach or an API key (section 8). */
+export function LevelBadge({ level, prefix }: { level: Level; prefix?: string }) {
+  const m = levelMeta[level]
+  return (
+    <Badge
+      variant={level === 'advanced' ? 'warning' : level === 'interact' ? 'secondary' : 'outline'}
+      title={`${m.label}（${level}）：${m.description}`}
+    >
+      <ShieldIcon />
+      {prefix}
+      {m.label}
+    </Badge>
+  )
+}
+
+export function pendingAgentName(pending: PendingApproval) {
+  return typeof pending.agent === 'string' ? pending.agent : pending.agent?.name || 'agent'
+}
+
+/** An agent asked to attach and the user has not answered on the device yet (section 9.2). */
+export function PendingBadge({ pending }: { pending: PendingApproval }) {
+  const agent = pendingAgentName(pending)
+  const label = pending.kind === 'confirm' ? '等待用户确认操作' : '等待用户确认'
+  return (
+    <Badge variant="warning" className="animate-pulse" title={`${agent} 正在等待用户在设备上确认`}>
+      <HourglassIcon />
+      {label}
+    </Badge>
+  )
+}
+
+export function InvitedBadge() {
+  return (
+    <Badge variant="brand" title="通过邀请链接接入的设备">
+      <QrCodeIcon />
+      邀请接入
     </Badge>
   )
 }

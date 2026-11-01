@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useNavigate } from '@tanstack/react-router'
-import { LoaderCircleIcon, LockKeyholeIcon } from 'lucide-react'
+import { LoaderCircleIcon, LockKeyholeIcon, MailIcon } from 'lucide-react'
 import { useState } from 'react'
 
 import { Logo } from '@/components/logo'
@@ -17,19 +17,23 @@ export function LoginPage() {
   const { redirect } = route.useSearch()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
 
   const login = useMutation({
-    mutationFn: api.login,
+    mutationFn: ({ email, password }: { email: string; password: string }) => api.login(email, password),
     meta: { silent: true },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: meQuery.queryKey })
       void navigate({ to: redirect ?? '/', replace: true })
     },
     onError: (err) => {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403) && err.code !== 'csrf') {
-        setError('密码不正确')
+      if (err instanceof ApiError && err.status === 401) {
+        setError('邮箱或密码不正确')
+      } else if (err instanceof ApiError && err.status === 403 && err.code !== 'csrf') {
+        // e.g. a disabled member; the gateway explains why.
+        setError(err.code === 'forbidden' ? '该账号无法登录，请联系项目所有者' : err.message)
       } else if (err instanceof ApiError && err.status === 429) {
         setError('尝试次数过多，请稍后再试')
       } else {
@@ -50,19 +54,41 @@ export function LoginPage() {
         </div>
         <Card>
           <CardHeader>
-            <CardTitle>管理员登录</CardTitle>
-            <CardDescription>使用部署网关时配置的管理员密码登录。</CardDescription>
+            <CardTitle>登录</CardTitle>
+            <CardDescription>使用成员邮箱和密码登录。首次部署时，所有者账号由网关的 RWD_ADMIN_EMAIL 和 RWD_ADMIN_PASSWORD 指定。</CardDescription>
           </CardHeader>
           <CardContent>
             <form
               className="space-y-4"
               onSubmit={(e) => {
                 e.preventDefault()
+                if (!email.trim()) return setError('请输入邮箱')
                 if (!password) return setError('请输入密码')
                 setError(null)
-                login.mutate(password)
+                login.mutate({ email: email.trim(), password })
               }}
             >
+              <div className="space-y-2">
+                <Label htmlFor="email">邮箱</Label>
+                <div className="relative">
+                  <MailIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                  {/* Not type=email: the bootstrap owner defaults to the plain name "admin". */}
+                  <Input
+                    id="email"
+                    type="text"
+                    inputMode="email"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    autoFocus
+                    className="pl-9"
+                    placeholder="you@example.com"
+                    value={email}
+                    aria-invalid={!!error || undefined}
+                    onChange={(e) => setEmail(e.target.value)}
+                  />
+                </div>
+              </div>
               <div className="space-y-2">
                 <Label htmlFor="password">密码</Label>
                 <div className="relative">
@@ -71,7 +97,6 @@ export function LoginPage() {
                     id="password"
                     type="password"
                     autoComplete="current-password"
-                    autoFocus
                     className="pl-9"
                     value={password}
                     aria-invalid={!!error || undefined}

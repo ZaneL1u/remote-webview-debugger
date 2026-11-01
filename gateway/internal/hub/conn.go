@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
 	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
 )
 
@@ -176,7 +177,24 @@ type Hello struct {
 	Page     pageInfo   `json:"page"`
 	Device   deviceInfo `json:"device"`
 	Help     bool       `json:"help"`
+
+	DeviceToken string `json:"deviceToken"`
+	Resume      string `json:"resume"`
+	Invite      string `json:"invite"`
+
+	// tokenAware: the hello has a deviceToken field (null when the page has
+	// none). Phase 1 SDKs omit it and would drop an issued token.
+	tokenAware bool
 }
+
+// CloseError rejects a page connection with a protocol close code
+// (docs/protocol.md §9.4).
+type CloseError struct {
+	Code   websocket.StatusCode
+	Reason string
+}
+
+func (e *CloseError) Error() string { return e.Reason }
 
 type inbound struct {
 	T string `json:"t"`
@@ -192,6 +210,9 @@ type inbound struct {
 	On bool `json:"on"`
 	// control
 	Action string `json:"action"`
+	// attach_decision
+	RequestID string  `json:"requestId"`
+	Level     *string `json:"level"`
 	// rpc reply
 	ID     int64           `json:"id"`
 	Result json.RawMessage `json:"result"`
@@ -236,6 +257,10 @@ func (h *Hub) ServePage(ctx context.Context, ws *websocket.Conn, projectID strin
 		return
 	}
 	var hello Hello
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) == nil {
+		_, hello.tokenAware = fields["deviceToken"]
+	}
 	if json.Unmarshal(data, &hello) != nil || hello.T != "hello" || !validID(hello.DeviceID, 64) || !validID(hello.PageID, 64) {
 		ws.Close(websocket.StatusPolicyViolation, "bad hello")
 		return
@@ -243,9 +268,24 @@ func (h *Hub) ServePage(ctx context.Context, ws *websocket.Conn, projectID strin
 
 	go c.writer()
 	go c.heartbeat()
+	h.stats.mu.Lock()
+	h.stats.conns++
+	h.stats.mu.Unlock()
+	defer func() {
+		h.stats.mu.Lock()
+		h.stats.conns--
+		h.stats.mu.Unlock()
+	}()
 
 	page, err := h.attach(cctx, projectID, &hello, c)
 	if err != nil {
+		var ce *CloseError
+		if errors.As(err, &ce) {
+			c.mu.Lock()
+			c.closeLocked(ce.Code, ce.Reason)
+			c.mu.Unlock()
+			return
+		}
 		h.log.Warn("attach failed", "err", err)
 		ws.Close(websocket.StatusInternalError, "attach failed")
 		return
@@ -280,6 +320,10 @@ func (h *Hub) ServePage(ctx context.Context, ws *websocket.Conn, projectID strin
 }
 
 func (h *Hub) attach(ctx context.Context, projectID string, hello *Hello, c *Conn) (*Page, error) {
+	project, err := h.store.Project(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
 	rec, err := h.store.UpsertDevice(ctx, store.Device{
 		ProjectID: projectID, DeviceID: hello.DeviceID, UserID: clip(hello.UserID, 128),
 		Platform: clip(hello.Device.Platform, 16), UA: clip(hello.Device.UA, 512), App: hello.Device.App,
@@ -288,17 +332,57 @@ func (h *Hub) attach(ctx context.Context, projectID string, hello *Hello, c *Con
 		return nil, err
 	}
 
+	// Device token: once issued, every page of the device must present it, so
+	// knowing a deviceId (or just the public app key) is not enough to join.
+	issued := ""
+	if rec.TokenHash != "" {
+		if hello.DeviceToken == "" || ids.HashKey(h.pepper, hello.DeviceToken) != rec.TokenHash {
+			return nil, &CloseError{Code: 4401, Reason: "device token missing or invalid"}
+		}
+	} else if hello.tokenAware {
+		// Only an SDK that keeps the token gets one: issuing it to a phase 1
+		// page would lock the device's later pages out.
+		issued = ids.Secret(32)
+		rec.TokenHash = ids.HashKey(h.pepper, issued)
+		if err := h.store.SetDeviceToken(ctx, projectID, hello.DeviceID, rec.TokenHash); err != nil {
+			return nil, err
+		}
+	}
+
+	var invite *store.DeviceInvite
+	if hello.Invite != "" {
+		if v, err := h.store.UseDeviceInvite(ctx, h.pepper, projectID, clip(hello.Invite, 128), hello.DeviceID); err == nil {
+			invite = v
+		}
+	}
+
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	d := h.device(*rec)
-	d.SDK = clip(hello.SDK, 32)
-	if hello.Help && !d.Help && d.agent == nil {
-		d.Help = true
-		d.addEvent("", "help", "用户请求协助")
+	if !d.online() && project.Policy.MaxOnlineDevices > 0 && h.onlineLocked(projectID) >= project.Policy.MaxOnlineDevices {
+		return nil, &CloseError{Code: 4429, Reason: "online device quota reached"}
 	}
 
 	now := time.Now()
 	p := d.pages[hello.PageID]
+	if p != nil && p.resumeHash != "" && (hello.Resume == "" || ids.HashKey(h.pepper, hello.Resume) != p.resumeHash) {
+		return nil, &CloseError{Code: 4409, Reason: "resume token mismatch"}
+	}
+	d.SDK = clip(hello.SDK, 32)
+	if invite != nil {
+		d.Invited = true
+		d.Help = true
+		note := invite.Note
+		if note == "" {
+			note = invite.ID
+		}
+		d.addEvent("", "help", fmt.Sprintf("用户通过邀请「%s」接入", note))
+		h.record(projectID, "device", rec.DeviceID, rec.Code, "invite.use", rec.Code, "ok", map[string]any{"invite": invite.ID, "note": invite.Note})
+	} else if hello.Help && !d.Help && d.agent == nil {
+		d.Help = true
+		d.addEvent("", "help", "用户请求协助")
+	}
+
 	if p != nil {
 		if p.grace != nil {
 			p.grace.Stop()
@@ -332,16 +416,61 @@ func (h *Hub) attach(ctx context.Context, projectID string, hello *Hello, c *Con
 	}
 	h.follow(d, p)
 
-	var agent any
+	resume := ids.Secret(16)
+	p.resumeHash = ids.HashKey(h.pepper, resume)
+
+	var agent, level any
 	if d.agent != nil {
 		agent = map[string]string{"name": d.agent.Name}
+		level = d.Level
 	}
-	b, _ := json.Marshal(map[string]any{
+	welcome := map[string]any{
 		"t": "welcome", "deviceCode": rec.Code, "label": p.Label, "help": d.Help,
-		"control": map[string]any{"state": d.Control, "agent": agent},
-	})
+		"control": map[string]any{"state": d.Control, "agent": agent, "level": level},
+		"level":   level, "resume": resume, "config": pageConfig(project.Policy, rec.UserID),
+	}
+	if issued != "" {
+		welcome["deviceToken"] = issued
+	}
+	b, _ := json.Marshal(welcome)
 	c.push(b)
+	if d.Pending != nil && p == d.focused() {
+		// A page that (re)connects while the user is being asked shows the request.
+		c.push(attachRequestMsg(d.Pending))
+	}
 	return p, nil
+}
+
+// pageConfig is the remote configuration sent to pages (protocol §9.1).
+func pageConfig(p store.Policy, userID string) map[string]any {
+	help := p.HelpButton == "all"
+	if p.HelpButton == "listed" && userID != "" {
+		for _, u := range p.HelpUsers {
+			if u == userID {
+				help = true
+				break
+			}
+		}
+	}
+	return map[string]any{"helpButton": help, "maskSelectors": p.MaskSelectors, "maskPatterns": p.MaskPatterns,
+		"confirmSelectors": p.ConfirmSelectors}
+}
+
+func attachRequestMsg(pd *Pending) []byte {
+	b, _ := json.Marshal(map[string]any{"t": "attach_request", "requestId": pd.RequestID,
+		"agent": map[string]string{"name": pd.Agent, "keyHint": pd.KeyHint}, "levels": pd.Levels,
+		"expiresInSec": max(1, int(time.Until(time.UnixMilli(pd.ExpiresAt)).Seconds()))})
+	return b
+}
+
+func (h *Hub) onlineLocked(projectID string) int {
+	n := 0
+	for _, d := range h.devices {
+		if d.Info.ProjectID == projectID && d.online() {
+			n++
+		}
+	}
+	return n
 }
 
 func (h *Hub) detachPage(projectID, deviceID string, p *Page, c *Conn) {
@@ -418,6 +547,20 @@ func (h *Hub) onMessage(projectID, deviceID string, p *Page, m *inbound) {
 		case "error", "net_fail", "user_tap", "console_error":
 			d.addEvent(p.Label, m.Kind, clip(strings.TrimSpace(m.Summary), 300))
 		}
+	case "attach_decision":
+		if pd := d.Pending; pd != nil && pd.RequestID == m.RequestID {
+			var lv *store.Level
+			if m.Level != nil {
+				l := store.Level(*m.Level)
+				if l.Valid() {
+					lv = &l
+				}
+			}
+			select {
+			case pd.decision <- lv:
+			default:
+			}
+		}
 	case "help":
 		if m.On != d.Help {
 			d.Help = m.On
@@ -428,6 +571,9 @@ func (h *Hub) onMessage(projectID, deviceID string, p *Page, m *inbound) {
 			}
 		}
 	case "control":
+		if m.Action == "takeover" || m.Action == "handback" || m.Action == "end" {
+			h.record(projectID, "device", deviceID, d.Info.Code, "control."+m.Action, d.Info.Code, "ok", map[string]any{"page": p.Label})
+		}
 		switch m.Action {
 		case "takeover":
 			if d.Control == ControlAgent || d.Control == ControlObserve {
@@ -481,7 +627,9 @@ func (h *Hub) Call(ctx context.Context, d *Device, pageID, method string, params
 	if c == nil {
 		return nil, ErrPageGone
 	}
+	start := time.Now()
 	res, err := c.call(ctx, method, params, timeout)
+	h.stats.observe(method, time.Since(start), err)
 	var rpcErr *RPCError
 	if errors.As(err, &rpcErr) || err == nil {
 		return res, err

@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/zaneliu/remote-webview-debugger/gateway/internal/hub"
 	"github.com/zaneliu/remote-webview-debugger/gateway/internal/ids"
+	"github.com/zaneliu/remote-webview-debugger/gateway/internal/store"
 )
 
 const instructions = `remote-webview-debugger 让你调试真实用户手机里的 WebView 页面。
@@ -41,9 +42,12 @@ var (
 
 // verifyKey checks the API key on every request, so revocation takes effect
 // immediately.
-func (s *Server) verifyKey(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+func (s *Server) verifyKey(ctx context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
 	k, err := s.store.APIKeyByHash(ctx, ids.HashKey(s.pepper, token))
 	if err != nil {
+		return nil, auth.ErrInvalidToken
+	}
+	if k.Expired() || !ipAllowed(s.clientIP(r), k.IPAllowlist) {
 		return nil, auth.ErrInvalidToken
 	}
 	p, err := s.store.Project(ctx, k.ProjectID)
@@ -56,7 +60,8 @@ func (s *Server) verifyKey(ctx context.Context, token string, _ *http.Request) (
 		go s.store.TouchAPIKey(context.Background(), k.ID)
 	}
 	touchMu.Unlock()
-	return &auth.TokenInfo{UserID: k.ID, Extra: map[string]any{"project": k.ProjectID, "name": k.Name}}, nil
+	return &auth.TokenInfo{UserID: k.ID, Extra: map[string]any{"project": k.ProjectID, "name": k.Name,
+		"hint": "…" + k.Prefix[len(k.Prefix)-4:], "level": string(k.MaxLevel)}}, nil
 }
 
 // --- tool plumbing ---
@@ -77,7 +82,8 @@ func addTool[In any](s *Server, srv *mcp.Server, name, desc string, readOnly boo
 		if ti == nil {
 			return errResult("unauthorized"), nil, nil
 		}
-		a := s.hub.Agent(ti.UserID, fmt.Sprint(ti.Extra["name"]), fmt.Sprint(ti.Extra["project"]))
+		a := s.hub.Agent(ti.UserID, fmt.Sprint(ti.Extra["name"]), fmt.Sprint(ti.Extra["project"]),
+			fmt.Sprint(ti.Extra["hint"]), store.Level(fmt.Sprint(ti.Extra["level"])))
 		o := &out{}
 		err := h(ctx, a, in, o)
 		if err != nil {
@@ -139,12 +145,28 @@ func (s *Server) call(ctx context.Context, a *hub.Agent, page, method string, pa
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := s.hub.CheckLevel(sess, method); err != nil {
+		return nil, sess, err
+	}
 	if interactive {
 		if err := s.hub.BeginInteraction(sess); err != nil {
 			return nil, sess, err
 		}
 	}
-	raw, err := s.hub.Call(ctx, sess.Device, sess.PageID, method, params, rpcTimeout)
+	timeout := rpcTimeout
+	if method == "rwd.click" || method == "rwd.press" {
+		timeout = 45 * time.Second // the user may be asked to confirm (protocol §9.3)
+	}
+	start := time.Now()
+	raw, err := s.hub.Call(ctx, sess.Device, sess.PageID, method, params, timeout)
+	detail := map[string]any{"method": method, "page": sess.Label, "latencyMs": time.Since(start).Milliseconds()}
+	result := "ok"
+	if err != nil {
+		result, detail["error"] = "error", err.Error()
+	}
+	pid := a.ProjectID
+	s.recordEvent(store.AuditEvent{ProjectID: &pid, ActorType: "apikey", ActorID: a.KeyID, ActorName: a.Name,
+		Action: "rpc", Target: sess.Device.Info.Code, Result: result, Detail: detail})
 	return raw, sess, err
 }
 
@@ -219,7 +241,35 @@ type ListDevicesIn struct {
 
 type DeviceIn struct {
 	Device string `json:"device" jsonschema:"设备码（如 K7Q2-9M4X）或 deviceId"`
+	Level  string `json:"level,omitempty" jsonschema:"申请的权限：observe（只看）、interact（默认，可操作）、advanced（还可执行脚本、读请求体和存储）"`
 	Follow *bool  `json:"follow,omitempty" jsonschema:"是否自动跟随新打开或回到前台的页面，默认 true"`
+}
+
+type WaitEventIn struct {
+	Kind       string `json:"kind,omitempty" jsonschema:"事件类型：opened、navigated、closed、focus、error、net_fail、console_error、user_tap、control、help 等；不填则任意"`
+	Page       string `json:"page,omitempty" jsonschema:"只看这个页面的事件，如 p2"`
+	TimeoutSec int    `json:"timeoutSec,omitempty" jsonschema:"最长等待秒数，默认 30，最多 300"`
+}
+
+type BatchIn struct {
+	Actions []struct {
+		Tool string         `json:"tool" jsonschema:"click、fill、type_text、press_key、select_option、hover、scroll、wait_for 之一"`
+		Args map[string]any `json:"args,omitempty" jsonschema:"该工具的参数"`
+	} `json:"actions" jsonschema:"按顺序执行的操作"`
+	StopOnError *bool `json:"stopOnError,omitempty" jsonschema:"出错时停止，默认 true"`
+}
+
+type FindIn struct {
+	Text  string `json:"text,omitempty" jsonschema:"要匹配的可见文字（包含即可）"`
+	Role  string `json:"role,omitempty" jsonschema:"ARIA 角色，如 button、link、textbox"`
+	Name  string `json:"name,omitempty" jsonschema:"可访问名称（包含即可）"`
+	Limit int    `json:"limit,omitempty" jsonschema:"最多返回几个，默认 20"`
+	Page  string `json:"page,omitempty" jsonschema:"页面标签如 p2，默认当前页面"`
+}
+
+type StorageIn struct {
+	Area string `json:"area" jsonschema:"local、session 或 cookie（只能读到非 HttpOnly 的）"`
+	Page string `json:"page,omitempty" jsonschema:"页面标签；不填则用当前页面"`
 }
 
 type WaitDeviceIn struct {
@@ -367,14 +417,18 @@ func (s *Server) addTools(srv *mcp.Server) {
 			return nil
 		})
 
-	addTool(s, srv, "connect_device", "接入一台在线设备。接入后可以看到它的所有页面，并默认选中前台页面；用户页面会显示「AI 正在查看」。", false,
+	addTool(s, srv, "connect_device", "接入一台在线设备。项目开启审批时，会等待用户在设备上确认（最长约 30 秒）。接入后可以看到它的所有页面，并默认选中前台页面。", false,
 		func(ctx context.Context, a *hub.Agent, in DeviceIn, o *out) error {
 			follow := in.Follow == nil || *in.Follow
-			d, pages, err := s.hub.Connect(ctx, a, in.Device, follow)
+			level := store.Level(in.Level)
+			if in.Level != "" && !level.Valid() {
+				return fmt.Errorf("level 只能是 observe、interact 或 advanced")
+			}
+			d, pages, err := s.hub.Connect(ctx, a, in.Device, follow, level)
 			if err != nil {
 				return err
 			}
-			o.add("已接入设备 %s", describeDevice(d))
+			o.add("已接入设备 %s，权限级别：%v", describeDevice(d), d.Level)
 			_, cur, _ := s.hub.Pages(a)
 			o.add("页面：")
 			for _, p := range pages {
@@ -708,7 +762,104 @@ func (s *Server) addTools(srv *mcp.Server) {
 			return nil
 		})
 
-	addTool(s, srv, "evaluate_script", "在页面中执行 JavaScript 函数并返回 JSON 结果。用于读取状态；改变页面请优先用 click/fill。", false,
+	addTool(s, srv, "wait_for_event", "等待设备上下一条匹配的事件（新页面、跳转、错误、请求失败、用户接管等）。", true,
+		func(ctx context.Context, a *hub.Agent, in WaitEventIn, o *out) error {
+			ctx, cancel := context.WithTimeout(ctx, clampSec(in.TimeoutSec, 30, 300))
+			defer cancel()
+			e, err := s.hub.WaitEvent(ctx, a, in.Kind, in.Page)
+			if err != nil {
+				return err
+			}
+			page := e.Page
+			if page == "" {
+				page = "--"
+			}
+			o.add("%s", untrusted("event", fmt.Sprintf("%s %s %s %s", fmtTime(e.At), page, e.Kind, e.Summary)))
+			return nil
+		})
+
+	addTool(s, srv, "batch_actions", "按顺序执行多个操作（click、fill、type_text、press_key、select_option、hover、scroll、wait_for），一次返回全部结果，减少往返。", false,
+		func(ctx context.Context, a *hub.Agent, in BatchIn, o *out) error {
+			stop := in.StopOnError == nil || *in.StopOnError
+			if len(in.Actions) == 0 || len(in.Actions) > 30 {
+				return fmt.Errorf("actions 需要 1~30 个")
+			}
+			failed := 0
+			for i, act := range in.Actions {
+				method, params, interactive, err := batchStep(act.Tool, act.Args)
+				if err == nil {
+					_, _, err = s.call(ctx, a, "", method, params, interactive)
+				}
+				if err != nil {
+					failed++
+					o.add("%d. %s：失败，%s", i+1, act.Tool, explain(err))
+					if stop {
+						o.add("已停止，后面 %d 个操作未执行。", len(in.Actions)-i-1)
+						break
+					}
+					continue
+				}
+				o.add("%d. %s：完成", i+1, act.Tool)
+			}
+			if failed > 0 {
+				return fmt.Errorf("%d 个操作失败", failed)
+			}
+			return nil
+		})
+
+	addTool(s, srv, "find_elements", "按文字、角色或名称在当前页面查找元素，返回 ref（可直接用于 click、fill）。比 take_snapshot 省得多，适合页面很长或只想找一个按钮时。", true,
+		func(ctx context.Context, a *hub.Agent, in FindIn, o *out) error {
+			if in.Text == "" && in.Role == "" && in.Name == "" {
+				return fmt.Errorf("text、role、name 至少填一个")
+			}
+			params := map[string]any{"text": in.Text, "role": in.Role, "name": in.Name}
+			if in.Limit > 0 {
+				params["limit"] = in.Limit
+			}
+			raw, sess, err := s.call(ctx, a, in.Page, "rwd.query", params, false)
+			if err != nil {
+				return err
+			}
+			var r struct {
+				Matches []struct{ Ref, Role, Name, Text string } `json:"matches"`
+				Total   int                                      `json:"total"`
+			}
+			_ = json.Unmarshal(raw, &r)
+			if len(r.Matches) == 0 {
+				o.add("%s 上没有找到匹配的元素。", sess.Label)
+				return nil
+			}
+			var b strings.Builder
+			for _, m := range r.Matches {
+				fmt.Fprintf(&b, "- %s \"%s\" [ref=%s]", m.Role, m.Name, m.Ref)
+				if m.Text != "" && m.Text != m.Name {
+					fmt.Fprintf(&b, " 文字：%s", m.Text)
+				}
+				b.WriteString("\n")
+			}
+			o.add("%s 上找到 %d 个（显示 %d 个）：", sess.Label, r.Total, len(r.Matches))
+			o.add("%s", untrusted("elements", strings.TrimRight(b.String(), "\n")))
+			return nil
+		})
+
+	addTool(s, srv, "get_storage", "读取页面的 localStorage、sessionStorage 或 cookie（需要 advanced 权限，敏感值已遮盖）。", true,
+		func(ctx context.Context, a *hub.Agent, in StorageIn, o *out) error {
+			if in.Area != "local" && in.Area != "session" && in.Area != "cookie" {
+				return fmt.Errorf("area 只能是 local、session 或 cookie")
+			}
+			raw, sess, err := s.call(ctx, a, in.Page, "rwd.storage", map[string]any{"area": in.Area}, false)
+			if err != nil {
+				return err
+			}
+			var pretty any
+			_ = json.Unmarshal(raw, &pretty)
+			b, _ := json.MarshalIndent(pretty, "", "  ")
+			o.add("%s 的 %s：", sess.Label, in.Area)
+			o.add("%s", untrusted("storage", string(b)))
+			return nil
+		})
+
+	addTool(s, srv, "evaluate_script", "在页面中执行 JavaScript 函数并返回 JSON 结果（需要 advanced 权限）。用于读取状态；改变页面请优先用 click/fill。", false,
 		func(ctx context.Context, a *hub.Agent, in EvalIn, o *out) error {
 			raw, sess, err := s.call(ctx, a, in.Page, "rwd.evaluate", map[string]any{"function": in.Function, "args": in.Args}, false)
 			if err != nil {
@@ -726,6 +877,50 @@ func (s *Server) addTools(srv *mcp.Server) {
 			o.add("%s", untrusted("evaluate_result", v))
 			return nil
 		})
+}
+
+// batchStep maps a batch entry to the page RPC the single tool would send.
+func batchStep(tool string, args map[string]any) (method string, params map[string]any, interactive bool, err error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	pick := func(keys ...string) map[string]any {
+		p := map[string]any{}
+		for _, k := range keys {
+			if v, ok := args[k]; ok {
+				p[k] = v
+			}
+		}
+		return p
+	}
+	switch tool {
+	case "click":
+		return "rwd.click", pick("ref"), true, nil
+	case "hover":
+		return "rwd.hover", pick("ref"), true, nil
+	case "fill":
+		return "rwd.fill", pick("ref", "value"), true, nil
+	case "type_text":
+		return "rwd.type", pick("text", "ref", "submit"), true, nil
+	case "press_key":
+		return "rwd.press", pick("key"), true, nil
+	case "select_option":
+		return "rwd.select", pick("ref", "values"), true, nil
+	case "scroll":
+		p := pick("ref", "dx", "dy")
+		if p["dx"] == nil && p["dy"] == nil {
+			p["dy"] = 600
+		}
+		return "rwd.scroll", p, true, nil
+	case "wait_for":
+		p := pick("text", "textGone")
+		p["timeoutMs"] = 10000
+		if v, ok := args["timeSec"].(float64); ok && v > 0 {
+			p["timeMs"] = min(int(v), 30) * 1000
+		}
+		return "rwd.waitFor", p, false, nil
+	}
+	return "", nil, false, fmt.Errorf("不支持的操作 %q", tool)
 }
 
 func jsonID(id string) any {

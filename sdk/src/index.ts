@@ -3,12 +3,33 @@ import './native'
 import {
   callMethod,
   INTERACTIVE_METHODS,
+  levelAllows,
+  requiredLevel,
   RwdError,
+  scrub,
+  setConfirmSelectors,
+  setMaskRules,
   startObserving,
+  toLevel,
   toRpcError,
   type EventKind,
+  type Level,
 } from '@chobitsu/wdmcp/rwd'
-import { ensureUniquePage, noteTap, read, resolveIdentity, write, type Identity } from './ids'
+import {
+  clearInvite,
+  ensureUniquePage,
+  noteTap,
+  read,
+  readResume,
+  renewPageId,
+  resolveIdentity,
+  takeInvite,
+  TOKEN_KEY,
+  write,
+  writeResume,
+  type Identity,
+} from './ids'
+import { Approvals } from './approval'
 import { Transport, type LinkState } from './transport'
 import { currentPage, watchPage } from './pageWatch'
 import { Ui, type ControlState } from './ui'
@@ -37,9 +58,27 @@ export interface RunOptions {
    * end buttons. Page scripts never see it.
    */
   nativeKey?: string
+  /**
+   * deviceToken the gateway issued to this deviceId (status().deviceToken),
+   * kept by the native host: localStorage is per origin.
+   */
+  deviceToken?: string
+  /**
+   * The native host shows the attach / confirm questions itself: no page
+   * dialog; it reads status().pending and answers with nativeDecide().
+   */
+  nativeApproval?: boolean
 }
 
 export type Status = 'idle' | LinkState
+
+/** welcome.config: the project policy the page applies (docs/protocol.md §9.1). */
+export interface RemoteConfig {
+  helpButton: boolean
+  maskSelectors: string[]
+  maskPatterns: { name: string; regex: string }[]
+  confirmSelectors: string[]
+}
 
 export interface RunResult {
   deviceCode: string | null
@@ -49,6 +88,7 @@ export interface RunResult {
 const CODE_KEY = 'rwd:code'
 const HELP_KEY = 'rwd:help'
 const CONTROL_KEY = 'rwd:ctl'
+const CONFIG_KEY = 'rwd:cfg'
 const CONTROL_TTL = 2 * 60 * 1000
 const RUN_WAIT_MS = 8000
 
@@ -62,7 +102,15 @@ interface Session {
   deviceCode: string | null
   label: string | null
   control: ControlState
+  /** Level of the attached agent as the gateway granted it; null: not sent. */
+  level: Level | null
   help: boolean
+  deviceToken: string | null
+  /** The token the last hello carried (a 4401 retry needs a different one). */
+  sentToken: string | null
+  invite: string | null
+  config: RemoteConfig | null
+  approvals: Approvals
   waiters: ((r: RunResult) => void)[]
 }
 
@@ -85,7 +133,7 @@ function emit(kind: EventKind, summary: string) {
   if (now - eventBudget.start > 10_000) eventBudget = { start: now, count: 0 }
   if (++eventBudget.count > 30) return
   for (const k in recentEvents) if (now - recentEvents[k] > 10_000) delete recentEvents[k]
-  if (session) session.transport.send({ t: 'event', kind, summary, at: now }, true)
+  if (session) session.transport.send({ t: 'event', kind, summary: scrub(summary), at: now }, true)
 }
 
 startObserving(emit)
@@ -170,15 +218,54 @@ function storedControl(): ControlState {
   return 'none'
 }
 
+function setLevel(s: Session, level: unknown) {
+  s.level = level == null ? null : toLevel(level)
+}
+
 function applyControl(s: Session, state: ControlState) {
+  // The user took over or the agent left: nobody to ask on its behalf.
+  if (state === 'user' || state === 'none') s.approvals.cancelConfirm()
+  if (state === 'none') s.level = null
   s.control = state
   s.ui.setControl(state)
   lock().set(state === 'agent')
   write('localStorage', CONTROL_KEY, JSON.stringify({ s: state, at: Date.now() }))
 }
 
+/** Level the page enforces: as granted; an agent without one (a phase 1 gateway) interacts. */
+function grantedLevel(s: Session): Level | null {
+  if (s.level) return s.level
+  return s.control === 'none' ? null : 'interact'
+}
+
+function readConfig(raw: any): RemoteConfig {
+  const list = (v: any) => (Array.isArray(v) ? v.filter((x: any) => typeof x === 'string') : [])
+  return {
+    helpButton: !!raw.helpButton,
+    maskSelectors: list(raw.maskSelectors),
+    maskPatterns: Array.isArray(raw.maskPatterns)
+      ? raw.maskPatterns
+          .filter((p: any) => p && typeof p.regex === 'string')
+          .map((p: any) => ({ name: String(p.name || ''), regex: p.regex }))
+      : [],
+    confirmSelectors: list(raw.confirmSelectors),
+  }
+}
+
+function applyConfig(s: Session, config: RemoteConfig | null) {
+  s.config = config
+  setMaskRules(config ? config.maskSelectors : [], config ? config.maskPatterns : [])
+  setConfirmSelectors(config ? config.confirmSelectors : [])
+  s.ui.setHelpButton(!!s.opts.helpButton || (!!config && config.helpButton))
+}
+
+function currentToken(s: Session): string | null {
+  return s.opts.deviceToken || read('localStorage', TOKEN_KEY) || null
+}
+
 function linkView(state: LinkState) {
-  return state === 'online' ? 'online' : state === 'polling' ? 'offline' : 'connecting'
+  if (state === 'online') return 'online'
+  return state === 'polling' || state === 'rejected' || state === 'quota' ? 'offline' : 'connecting'
 }
 
 /* ---------------------------------- RPCs ---------------------------------- */
@@ -186,11 +273,19 @@ function linkView(state: LinkState) {
 async function onRpc(s: Session, msg: { id: number; method: string; params?: any }) {
   let reply: object
   try {
+    const needed = requiredLevel(msg.method)
+    const granted = grantedLevel(s)
+    if (needed && granted && !levelAllows(granted, needed)) {
+      throw new RwdError('forbidden', `需要 ${needed} 权限`)
+    }
     if (s.control === 'user' && INTERACTIVE_METHODS.indexOf(msg.method) >= 0) {
       throw new RwdError('takeover', '用户已接管控制，等待用户交还')
     }
     if (msg.method === 'rwd.click') noteTap(s.identity.pageId)
-    const res = await callMethod(msg.method, msg.params, { highlight: el => s.ui.highlight(el) })
+    const res = await callMethod(msg.method, msg.params, {
+      highlight: el => s.ui.highlight(el),
+      confirm: action => s.approvals.confirm(action),
+    })
     reply = { id: msg.id, result: res === undefined ? {} : res }
   } catch (e) {
     reply = { id: msg.id, error: toRpcError(e) }
@@ -205,18 +300,41 @@ function onMessage(s: Session, msg: any) {
   }
   switch (msg.t) {
     case 'welcome':
+      // First: sibling tabs of a new device pick the token up from here.
+      if (typeof msg.deviceToken === 'string' && msg.deviceToken) {
+        s.deviceToken = msg.deviceToken
+        write('localStorage', TOKEN_KEY, msg.deviceToken)
+      }
+      writeResume(s.identity.pageId, typeof msg.resume === 'string' ? msg.resume : null)
+      if (s.invite) {
+        s.invite = null
+        clearInvite()
+      }
+      if (msg.config && typeof msg.config === 'object') {
+        const config = readConfig(msg.config)
+        applyConfig(s, config)
+        write('localStorage', CONFIG_KEY, JSON.stringify(config))
+      }
       if (msg.deviceCode) {
         s.deviceCode = String(msg.deviceCode)
         write('localStorage', CODE_KEY, s.deviceCode)
       }
       s.label = msg.label || null
       s.ui.setLink('online', s.deviceCode || undefined)
+      setLevel(s, msg.level != null ? msg.level : msg.control && msg.control.level)
       applyControl(s, (msg.control && msg.control.state) || 'none')
       storeHelp(s, !!msg.help)
       resolveWaiters()
       break
     case 'control':
+      setLevel(s, msg.level)
       applyControl(s, msg.state || 'none')
+      break
+    case 'attach_request':
+      s.approvals.onAttachRequest(msg)
+      break
+    case 'attach_cancel':
+      s.approvals.onAttachCancel(String(msg.requestId))
       break
     case 'help':
       storeHelp(s, !!msg.on)
@@ -242,6 +360,8 @@ export function run(gatewayUrl: string, appKey: string, opts: RunOptions = {}): 
     return Promise.reject(e)
   }
 
+  // Before watch(): taking the invite out of the URL is not a navigation.
+  const invite = takeInvite()
   watch()
   const identity = resolveIdentity(opts.deviceId)
   const ui = new Ui({
@@ -262,26 +382,51 @@ export function run(gatewayUrl: string, appKey: string, opts: RunOptions = {}): 
     deviceCode: read('localStorage', CODE_KEY),
     label: null,
     control: 'none',
+    level: null,
     // Help is per device and survives navigation; the gateway has the last word.
     help: read('localStorage', HELP_KEY) === '1',
+    deviceToken: null,
+    sentToken: null,
+    invite,
+    config: null,
     waiters: [],
     transport: null as unknown as Transport,
+    approvals: null as unknown as Approvals,
+  }
+  s.deviceToken = currentToken(s)
+  s.approvals = new Approvals({
+    ui,
+    native: !!opts.nativeApproval,
+    send: msg => s.transport.send(msg, true),
+  })
+  // The last project config until the welcome brings the current one.
+  try {
+    const saved = JSON.parse(read('localStorage', CONFIG_KEY) || 'null')
+    if (saved && typeof saved === 'object') applyConfig(s, readConfig(saved))
+  } catch (e) {
+    // Ignore malformed data.
   }
   s.transport = new Transport({
     wsUrl: urls.wsUrl,
     presenceUrl: urls.presenceUrl,
-    hello: () => ({
-      t: 'hello',
-      v: 1,
-      sdk: version,
-      deviceId: s.identity.deviceId,
-      pageId: s.identity.pageId,
-      openerId: s.identity.openerId,
-      userId: s.opts.userId == null ? null : String(s.opts.userId),
-      page: currentPage(),
-      device: deviceInfo(s.opts),
-      help: s.help,
-    }),
+    hello: () => {
+      s.sentToken = s.deviceToken = currentToken(s)
+      return {
+        t: 'hello',
+        v: 1,
+        sdk: version,
+        deviceId: s.identity.deviceId,
+        pageId: s.identity.pageId,
+        openerId: s.identity.openerId,
+        userId: s.opts.userId == null ? null : String(s.opts.userId),
+        page: currentPage(),
+        device: deviceInfo(s.opts),
+        help: s.help,
+        deviceToken: s.sentToken,
+        resume: readResume(s.identity.pageId),
+        invite: s.invite,
+      }
+    },
     presence: () => ({
       key: s.appKey,
       deviceId: s.identity.deviceId,
@@ -290,16 +435,24 @@ export function run(gatewayUrl: string, appKey: string, opts: RunOptions = {}): 
       device: deviceInfo(s.opts),
       userId: s.opts.userId == null ? null : String(s.opts.userId),
       help: s.help,
+      deviceToken: currentToken(s),
     }),
     onMessage: msg => onMessage(s, msg),
     onState: state => {
       s.ui.setLink(linkView(state), s.deviceCode || undefined)
-      if (state === 'polling' || state === 'stopped') {
+      // An RPC reply cannot reach the agent any more.
+      if (state !== 'online') s.approvals.cancelConfirm()
+      if (state === 'polling' || state === 'stopped' || state === 'rejected' || state === 'quota') {
         // No live gateway: no agent can be acting.
         if (s.control !== 'none') applyControl(s, 'none')
       }
-      if (state === 'stopped') resolveWaiters()
+      if (state === 'stopped' || state === 'rejected' || state === 'quota') resolveWaiters()
     },
+    onRejected: () => {
+      const token = currentToken(s)
+      return !!token && token !== s.sentToken
+    },
+    onConflict: () => renewPageId(s.identity),
     onPresence: res => {
       if (res.deviceCode) {
         s.deviceCode = String(res.deviceCode)
@@ -361,6 +514,10 @@ export function getStatus() {
     deviceId: s ? s.identity.deviceId : null,
     pageId: s ? s.identity.pageId : null,
     version,
+    deviceToken: s ? s.deviceToken : read('localStorage', TOKEN_KEY),
+    level: s ? grantedLevel(s) : null,
+    config: s ? s.config : null,
+    pending: s ? s.approvals.pending() : null,
   }
 }
 export { getStatus as status }
@@ -373,6 +530,7 @@ export function stop() {
   pending = null
   uiRef = null
   s.transport.stop()
+  s.approvals.destroy()
   s.ui.unmount()
   lock().set(false)
   resolveWaitersOf(s)
@@ -420,11 +578,26 @@ export function help(on = true) {
  */
 export function nativeControl(key: string, action: 'takeover' | 'handback' | 'end'): boolean {
   const s = session
-  const expected = s && s.opts.nativeKey
-  if (!s || !expected || typeof key !== 'string' || key.length !== expected.length) return false
-  let diff = 0
-  for (let i = 0; i < key.length; i++) diff |= key.charCodeAt(i) ^ expected.charCodeAt(i)
-  if (diff !== 0 || (action !== 'takeover' && action !== 'handback' && action !== 'end')) return false
+  if (!s || !keyMatches(s, key) || (action !== 'takeover' && action !== 'handback' && action !== 'end')) return false
   s.transport.send({ t: 'control', action }, true)
   return true
+}
+
+/**
+ * Answer status().pending from the native host's own dialog: a level (or null
+ * to refuse) for `attach`, 'allow' (or null) for `confirm`. Requires the
+ * nativeKey, like nativeControl(). False when the key, request or value is wrong.
+ */
+export function nativeDecide(key: string, requestId: string, value: string | null): boolean {
+  const s = session
+  if (!s || !keyMatches(s, key) || typeof requestId !== 'string') return false
+  return s.approvals.decide(requestId, value == null ? null : String(value))
+}
+
+function keyMatches(s: Session, key: string) {
+  const expected = s.opts.nativeKey
+  if (!expected || typeof key !== 'string' || key.length !== expected.length) return false
+  let diff = 0
+  for (let i = 0; i < key.length; i++) diff |= key.charCodeAt(i) ^ expected.charCodeAt(i)
+  return diff === 0
 }

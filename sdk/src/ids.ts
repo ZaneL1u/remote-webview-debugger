@@ -4,11 +4,19 @@
 //   pageId    12 base62, sessionStorage `rwd:page`: kept across reloads and
 //             navigations in the same tab, new for every new tab
 //   openerId  pageId of the tab that opened this one, best effort
+//
+// Phase 2 (§9.1): deviceToken (localStorage `rwd:dtoken`, issued by the
+// gateway for this deviceId), resume (sessionStorage `rwd:resume`, rotated by
+// every welcome, bound to the pageId) and the one-time invite from the URL.
 
 const DEVICE_KEY = 'rwd:device'
 const PAGE_KEY = 'rwd:page'
 const OPENER_KEY = 'rwd:opener'
 const TAP_KEY = 'rwd:lastTap'
+export const TOKEN_KEY = 'rwd:dtoken'
+const RESUME_KEY = 'rwd:resume'
+const INVITE_KEY = 'rwd:invite'
+const INVITE_PARAM = 'rwd_invite'
 
 const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
@@ -73,6 +81,8 @@ export interface Identity {
 
 export function deviceIdFor(override?: string): string {
   if (override) {
+    // The token belongs to the deviceId it was issued for.
+    if (read('localStorage', DEVICE_KEY) !== override) write('localStorage', TOKEN_KEY, null)
     write('localStorage', DEVICE_KEY, override)
     return override
   }
@@ -180,4 +190,50 @@ export function ensureUniquePage(identity: Identity): Promise<void> {
       resolve()
     }, 60)
   )
+}
+
+/** The resume value of the last welcome, if it was issued to this pageId. */
+export function readResume(pageId: string): string | null {
+  try {
+    const saved = JSON.parse(read('sessionStorage', RESUME_KEY) || 'null')
+    if (saved && saved.p === pageId && typeof saved.r === 'string') return saved.r
+  } catch (e) {
+    // Ignore malformed data.
+  }
+  return null
+}
+
+export function writeResume(pageId: string, resume: string | null) {
+  write('sessionStorage', RESUME_KEY, resume ? JSON.stringify({ p: pageId, r: resume }) : null)
+}
+
+/** The gateway refused our pageId + resume (close 4409): start over as a new page. */
+export function renewPageId(identity: Identity) {
+  identity.pageId = base62(12)
+  write('sessionStorage', PAGE_KEY, identity.pageId)
+  writeResume(identity.pageId, null)
+}
+
+/**
+ * The invite token of `?rwd_invite=…`: taken out of the address bar right
+ * away (history.replaceState, same document) and kept for this tab until a
+ * welcome confirms the gateway got it.
+ */
+export function takeInvite(): string | null {
+  try {
+    const url = new URL(location.href)
+    const token = url.searchParams.get(INVITE_PARAM)
+    if (token !== null) {
+      url.searchParams.delete(INVITE_PARAM)
+      history.replaceState(history.state, '', url.href)
+      if (token) write('sessionStorage', INVITE_KEY, token)
+    }
+  } catch (e) {
+    // No URL / history support: no invite.
+  }
+  return read('sessionStorage', INVITE_KEY)
+}
+
+export function clearInvite() {
+  write('sessionStorage', INVITE_KEY, null)
 }

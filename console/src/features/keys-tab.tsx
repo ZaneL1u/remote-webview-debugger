@@ -1,12 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BanIcon, KeyRoundIcon, LoaderCircleIcon, PlusIcon, TriangleAlertIcon } from 'lucide-react'
+import { BanIcon, KeyRoundIcon, LoaderCircleIcon, NetworkIcon, PlusIcon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 
+import { Callout } from '@/components/callout'
+import { ChoiceCards } from '@/components/choice-cards'
 import { CodeBlock } from '@/components/code-block'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { EmptyState } from '@/components/empty-state'
 import { InlineError } from '@/components/route-states'
+import { LevelBadge } from '@/components/status'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -16,11 +19,15 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { api } from '@/lib/api'
-import { formatDate, relativeTime } from '@/lib/format'
+import { formatDate, relativeTime, untilTime } from '@/lib/format'
+import { useCan } from '@/lib/permissions'
+import { levelMeta, levelRank, levels, parseCidrs, resolvePolicy } from '@/lib/policy'
 import { configQuery, keysQuery } from '@/lib/queries'
 import { hostedMcpCommand, localMcpCommand, mcpJsonConfig } from '@/lib/snippets'
-import type { ApiKey, CreatedApiKey, Project } from '@/lib/types'
+import type { ApiKey, CreatedApiKey, Level, Project } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 const KEY_PLACEHOLDER = 'rwd_sk_live_…'
@@ -29,10 +36,11 @@ export function KeysTab({ project }: { project: Project }) {
   const keys = useQuery(keysQuery(project.id))
   const config = useQuery(configQuery)
   const gateway = config.data?.gatewayUrl
+  const manage = useCan('key.manage')
   const [createOpen, setCreateOpen] = useState(false)
 
   const sorted = keys.data
-    ? [...keys.data].sort((a, b) => Number(!!a.revokedAt) - Number(!!b.revokedAt) || b.createdAt - a.createdAt)
+    ? [...keys.data].sort((a, b) => keyRank(a) - keyRank(b) || b.createdAt - a.createdAt)
     : []
 
   return (
@@ -42,13 +50,16 @@ export function KeysTab({ project }: { project: Project }) {
           <CardTitle>API Key</CardTitle>
           <CardDescription>
             agent 通过 MCP 接入时使用，只能访问本项目的设备。请妥善保管，泄露后立即吊销。
+            {!manage && ' 你的角色只能查看 Key，创建和吊销需要管理员。'}
           </CardDescription>
-          <CardAction>
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
-              <PlusIcon />
-              创建 Key
-            </Button>
-          </CardAction>
+          {manage && (
+            <CardAction>
+              <Button size="sm" onClick={() => setCreateOpen(true)}>
+                <PlusIcon />
+                创建 Key
+              </Button>
+            </CardAction>
+          )}
         </CardHeader>
         <div className="border-t">
           {keys.isPending ? (
@@ -69,26 +80,39 @@ export function KeysTab({ project }: { project: Project }) {
               title="还没有 API Key"
               description="创建一个 Key，复制 MCP 接入命令给 agent 使用。"
               action={
-                <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
-                  <PlusIcon />
-                  创建 Key
-                </Button>
+                manage && (
+                  <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
+                    <PlusIcon />
+                    创建 Key
+                  </Button>
+                )
               }
             />
           ) : (
-            <KeyList keys={sorted} projectId={project.id} />
+            <KeyList keys={sorted} projectId={project.id} manage={manage} />
           )}
         </div>
       </Card>
 
       <McpGuideCard gateway={gateway} />
 
-      <CreateKeyDialog open={createOpen} onOpenChange={setCreateOpen} projectId={project.id} gateway={gateway} />
+      {manage && (
+        <CreateKeyDialog open={createOpen} onOpenChange={setCreateOpen} project={project} gateway={gateway} />
+      )}
     </div>
   )
 }
 
-function KeyList({ keys, projectId }: { keys: ApiKey[]; projectId: string }) {
+/** Valid keys first, then expired, then revoked. */
+function keyRank(k: ApiKey) {
+  return k.revokedAt ? 2 : isExpired(k) ? 1 : 0
+}
+
+function isExpired(k: ApiKey, now = Date.now()) {
+  return !!k.expiresAt && k.expiresAt <= now
+}
+
+function KeyList({ keys, projectId, manage }: { keys: ApiKey[]; projectId: string; manage: boolean }) {
   return (
     <>
       <div className="hidden md:block">
@@ -97,25 +121,38 @@ function KeyList({ keys, projectId }: { keys: ApiKey[]; projectId: string }) {
             <TableRow className="hover:bg-transparent">
               <TableHead className="pl-5">名称</TableHead>
               <TableHead>Key</TableHead>
-              <TableHead>创建时间</TableHead>
+              <TableHead>级别</TableHead>
+              <TableHead>有效期</TableHead>
+              <TableHead>IP 白名单</TableHead>
               <TableHead>最近使用</TableHead>
               <TableHead>状态</TableHead>
-              <TableHead className="pr-5 text-right">操作</TableHead>
+              {manage && <TableHead className="pr-5 text-right">操作</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {keys.map((k) => (
-              <TableRow key={k.id} className={cn(k.revokedAt && 'text-muted-foreground')}>
-                <TableCell className="max-w-48 truncate pl-5 font-medium">{k.name}</TableCell>
+              <TableRow key={k.id} className={cn((k.revokedAt || isExpired(k)) && 'text-muted-foreground')}>
+                <TableCell className="max-w-44 pl-5">
+                  <p className="truncate font-medium">{k.name}</p>
+                  <p className="text-xs text-muted-foreground">创建于 {formatDate(k.createdAt).slice(0, 10)}</p>
+                </TableCell>
                 <TableCell className="font-mono text-xs">{k.prefix}…</TableCell>
-                <TableCell className="text-muted-foreground">{formatDate(k.createdAt)}</TableCell>
+                <TableCell>{k.maxLevel ? <LevelBadge level={k.maxLevel} /> : <span className="text-muted-foreground">—</span>}</TableCell>
+                <TableCell>
+                  <KeyExpiry k={k} />
+                </TableCell>
+                <TableCell className="max-w-44">
+                  <IpList ips={k.ipAllowlist} />
+                </TableCell>
                 <TableCell className="text-muted-foreground">{k.lastUsedAt ? relativeTime(k.lastUsedAt) : '从未使用'}</TableCell>
                 <TableCell>
                   <KeyStatus k={k} />
                 </TableCell>
-                <TableCell className="pr-5 text-right">
-                  {!k.revokedAt && <RevokeButton k={k} projectId={projectId} />}
-                </TableCell>
+                {manage && (
+                  <TableCell className="pr-5 text-right">
+                    {!k.revokedAt && <RevokeButton k={k} projectId={projectId} />}
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </TableBody>
@@ -124,17 +161,22 @@ function KeyList({ keys, projectId }: { keys: ApiKey[]; projectId: string }) {
       <ul className="divide-y md:hidden">
         {keys.map((k) => (
           <li key={k.id} className="flex items-center gap-3 px-5 py-3">
-            <div className={cn('min-w-0 flex-1 space-y-1', k.revokedAt && 'text-muted-foreground')}>
-              <div className="flex items-center gap-2">
+            <div className={cn('min-w-0 flex-1 space-y-1.5', (k.revokedAt || isExpired(k)) && 'text-muted-foreground')}>
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="truncate font-medium">{k.name}</span>
                 <KeyStatus k={k} />
+                {k.maxLevel && <LevelBadge level={k.maxLevel} />}
               </div>
               <p className="font-mono text-xs">{k.prefix}…</p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <KeyExpiry k={k} />
+                <IpList ips={k.ipAllowlist} />
+              </div>
               <p className="text-xs text-muted-foreground">
                 创建于 {formatDate(k.createdAt)} · {k.lastUsedAt ? `${relativeTime(k.lastUsedAt)}使用` : '从未使用'}
               </p>
             </div>
-            {!k.revokedAt && <RevokeButton k={k} projectId={projectId} />}
+            {manage && !k.revokedAt && <RevokeButton k={k} projectId={projectId} />}
           </li>
         ))}
       </ul>
@@ -142,14 +184,48 @@ function KeyList({ keys, projectId }: { keys: ApiKey[]; projectId: string }) {
   )
 }
 
-function KeyStatus({ k }: { k: ApiKey }) {
-  return k.revokedAt ? (
-    <Badge variant="muted" title={`吊销于 ${formatDate(k.revokedAt)}`}>
-      已吊销
-    </Badge>
-  ) : (
-    <Badge variant="success">有效</Badge>
+function KeyExpiry({ k }: { k: ApiKey }) {
+  if (k.expiresAt === undefined) return <span className="text-muted-foreground">—</span>
+  if (k.expiresAt === null) return <span className="text-muted-foreground">永不过期</span>
+  const left = k.expiresAt - Date.now()
+  return (
+    <span
+      className={cn('text-xs', left <= 0 ? 'text-muted-foreground' : left < 7 * 86_400_000 ? 'text-warning' : 'text-muted-foreground')}
+      title={`到期时间 ${formatDate(k.expiresAt)}`}
+    >
+      {left <= 0 ? `${formatDate(k.expiresAt).slice(0, 10)} 已到期` : `${untilTime(k.expiresAt)}到期`}
+    </span>
   )
+}
+
+function IpList({ ips }: { ips?: string[] }) {
+  if (!ips) return <span className="text-muted-foreground">—</span>
+  if (!ips.length) return <span className="text-xs text-muted-foreground">不限 IP</span>
+  return (
+    <span className="flex min-w-0 items-center gap-1 font-mono text-xs" title={ips.join('\n')}>
+      <NetworkIcon className="size-3 shrink-0 text-muted-foreground" />
+      <span className="truncate">{ips[0]}</span>
+      {ips.length > 1 && <span className="shrink-0 text-muted-foreground">+{ips.length - 1}</span>}
+    </span>
+  )
+}
+
+function KeyStatus({ k }: { k: ApiKey }) {
+  if (k.revokedAt) {
+    return (
+      <Badge variant="muted" title={`吊销于 ${formatDate(k.revokedAt)}`}>
+        已吊销
+      </Badge>
+    )
+  }
+  if (isExpired(k)) {
+    return (
+      <Badge variant="destructive" title={`过期于 ${formatDate(k.expiresAt)}`}>
+        已过期
+      </Badge>
+    )
+  }
+  return <Badge variant="success">有效</Badge>
 }
 
 function RevokeButton({ k, projectId }: { k: ApiKey; projectId: string }) {
@@ -206,27 +282,38 @@ function McpCommands({ gateway, apiKey }: { gateway: string; apiKey: string }) {
   )
 }
 
+const expiryOptions: { days: number; label: string }[] = [
+  { days: 7, label: '7 天' },
+  { days: 30, label: '30 天' },
+  { days: 90, label: '90 天' },
+  { days: 0, label: '永不过期' },
+]
+
 function CreateKeyDialog({
   open,
   onOpenChange,
-  projectId,
+  project,
   gateway,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  projectId: string
+  project: Project
   gateway?: string
 }) {
   const queryClient = useQueryClient()
+  const projectMax = resolvePolicy(project.policy).maxLevel
   const [name, setName] = useState('')
+  const [level, setLevel] = useState<Level>('interact')
+  const [expiresInDays, setExpiresInDays] = useState(90)
+  const [ipText, setIpText] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [created, setCreated] = useState<CreatedApiKey | null>(null)
 
   const create = useMutation({
-    mutationFn: (keyName: string) => api.createKey(projectId, keyName),
+    mutationFn: (input: Parameters<typeof api.createKey>[1]) => api.createKey(project.id, input),
     onSuccess: (key) => {
       setCreated(key)
-      void queryClient.invalidateQueries({ queryKey: keysQuery(projectId).queryKey })
+      void queryClient.invalidateQueries({ queryKey: keysQuery(project.id).queryKey })
     },
   })
 
@@ -245,6 +332,9 @@ function CreateKeyDialog({
       onOpenChangeComplete={(isOpen) => {
         if (!isOpen) {
           setName('')
+          setLevel('interact')
+          setExpiresInDays(90)
+          setIpText('')
           setError(null)
           setCreated(null)
           create.reset()
@@ -252,19 +342,23 @@ function CreateKeyDialog({
       }}
       disablePointerDismissal={!!created}
     >
-      <DialogContent className={cn(created && 'sm:max-w-2xl')} showCloseButton={!created}>
+      <DialogContent className="sm:max-w-2xl" showCloseButton={!created}>
         {created ? (
           <>
             <DialogHeader>
               <DialogTitle>API Key 已创建</DialogTitle>
               <DialogDescription>「{created.name}」</DialogDescription>
             </DialogHeader>
-            <div className="flex gap-2.5 rounded-lg border border-warning/40 bg-warning-soft p-3 text-sm">
-              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-warning" />
+            <Callout tone="warning">
               <p>
                 <span className="font-medium">这是唯一一次显示完整 Key。</span>
                 关闭后无法再次查看，请立即复制并妥善保存；丢失只能吊销后重新创建。
               </p>
+            </Callout>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              {created.maxLevel && <LevelBadge level={created.maxLevel} prefix="最高 " />}
+              <KeyExpiry k={created} />
+              <IpList ips={created.ipAllowlist} />
             </div>
             <div className="space-y-1.5">
               <p className="text-xs text-muted-foreground">API Key</p>
@@ -286,24 +380,101 @@ function CreateKeyDialog({
             </DialogHeader>
             <form
               id="create-key"
-              className="space-y-2"
+              className="space-y-5"
               onSubmit={(e) => {
                 e.preventDefault()
                 const trimmed = name.trim()
                 if (!trimmed) return setError('请填写名称')
+                const { valid, invalid } = parseCidrs(ipText)
+                if (invalid.length) return setError(`IP 白名单格式不正确：${invalid.join('、')}（应为 CIDR，例如 203.0.113.0/24）`)
                 setError(null)
-                create.mutate(trimmed)
+                create.mutate({ name: trimmed, maxLevel: level, expiresInDays, ipAllowlist: valid })
               }}
             >
-              <Label htmlFor="key-name">名称</Label>
-              <Input
-                id="key-name"
-                value={name}
-                maxLength={64}
-                autoFocus
-                placeholder="例如：客服机器人"
-                onChange={(e) => setName(e.target.value)}
-              />
+              <div className="space-y-2">
+                <Label htmlFor="key-name">名称</Label>
+                <Input
+                  id="key-name"
+                  value={name}
+                  maxLength={64}
+                  autoFocus
+                  placeholder="例如：客服机器人"
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-sm font-medium">最高权限级别</p>
+                <ChoiceCards
+                  name="key-level"
+                  aria-label="最高权限级别"
+                  value={level}
+                  onChange={setLevel}
+                  className="sm:grid-cols-3"
+                  options={levels.map((l) => ({
+                    value: l,
+                    label: levelMeta[l].label,
+                    description: levelMeta[l].description,
+                    warning: l === 'advanced',
+                  }))}
+                />
+                {level === 'advanced' && (
+                  <Callout tone="warning">
+                    <p>
+                      <span className="font-medium">高级级别可以在用户页面里执行任意 JS、读取 Cookie 和请求正文</span>
+                      ，相当于拿到了用户在该页面的登录态。只发给可信的 agent，并配合 IP 白名单和较短的有效期使用。
+                    </p>
+                  </Callout>
+                )}
+                {levelRank(level) > levelRank(projectMax) && (
+                  <p className="text-xs text-muted-foreground">
+                    本项目的最高级别是「{levelMeta[projectMax].label}」，超出的部分不会生效（可在「设置」中调整）。
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-sm font-medium" id="key-expiry-label">
+                  有效期
+                </p>
+                <ToggleGroup
+                  value={[String(expiresInDays)]}
+                  onValueChange={(v) => v[0] !== undefined && setExpiresInDays(Number(v[0]))}
+                  aria-labelledby="key-expiry-label"
+                >
+                  {expiryOptions.map((o) => (
+                    <ToggleGroupItem key={o.days} value={String(o.days)}>
+                      {o.label}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+                {expiresInDays === 0 ? (
+                  <Callout tone="warning">
+                    <p>永不过期的 Key 一旦泄露会一直有效，直到被手动吊销。建议设置有效期，到期前重新创建。</p>
+                  </Callout>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    到期时间约为 {formatDate(Date.now() + expiresInDays * 86_400_000).slice(0, 10)}，过期后 MCP 返回 401。
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="key-ips">
+                  IP 白名单 <span className="font-normal text-muted-foreground">（可选）</span>
+                </Label>
+                <Textarea
+                  id="key-ips"
+                  rows={2}
+                  value={ipText}
+                  className="font-mono text-xs md:text-xs"
+                  placeholder={'203.0.113.0/24\n2001:db8::/32'}
+                  onChange={(e) => setIpText(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  每行一个 CIDR，单个 IP 会按 /32（IPv6 为 /128）处理。留空表示不限制；配置后其他来源 IP 调用 MCP 返回 401。
+                </p>
+              </div>
               {error && <p className="text-sm text-destructive">{error}</p>}
             </form>
             <DialogFooter>

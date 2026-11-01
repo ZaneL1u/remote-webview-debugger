@@ -17,11 +17,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api'
 import { formatDate, invalidOrigins, parseOrigins } from '@/lib/format'
+import { useCan } from '@/lib/permissions'
 import { projectsQuery } from '@/lib/queries'
 import type { Project } from '@/lib/types'
 
 export function ProjectsPage() {
   const projects = useQuery(projectsQuery)
+  const manage = useCan('project.manage')
   const [open, setOpen] = useState(false)
 
   return (
@@ -31,10 +33,12 @@ export function ProjectsPage() {
           <h1 className="text-2xl font-semibold tracking-tight">项目</h1>
           <p className="text-sm text-muted-foreground">每个项目对应一个 App 或站点，拥有独立的接入 Key、API Key 和设备。</p>
         </div>
-        <Button onClick={() => setOpen(true)}>
-          <PlusIcon />
-          新建项目
-        </Button>
+        {manage && (
+          <Button onClick={() => setOpen(true)}>
+            <PlusIcon />
+            新建项目
+          </Button>
+        )}
       </div>
 
       {projects.isPending ? (
@@ -56,12 +60,18 @@ export function ProjectsPage() {
           <EmptyState
             icon={<FolderPlusIcon />}
             title="还没有项目"
-            description="创建一个项目，拿到接入 Key 和现成的接入代码，几分钟就能让第一台设备上线。"
+            description={
+              manage
+                ? '创建一个项目，拿到接入 Key 和现成的接入代码，几分钟就能让第一台设备上线。'
+                : '管理员创建项目后，你会在这里看到它。'
+            }
             action={
-              <Button onClick={() => setOpen(true)}>
-                <PlusIcon />
-                新建项目
-              </Button>
+              manage && (
+                <Button onClick={() => setOpen(true)}>
+                  <PlusIcon />
+                  新建项目
+                </Button>
+              )
             }
           />
         </Card>
@@ -73,7 +83,7 @@ export function ProjectsPage() {
         </div>
       )}
 
-      <CreateProjectDialog open={open} onOpenChange={setOpen} />
+      {manage && <CreateProjectDialog open={open} onOpenChange={setOpen} />}
     </div>
   )
 }

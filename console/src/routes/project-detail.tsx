@@ -1,6 +1,15 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
-import { ChevronLeftIcon, FolderXIcon, KeyRoundIcon, PlugZapIcon, SettingsIcon, SmartphoneIcon } from 'lucide-react'
+import {
+  ChevronLeftIcon,
+  FolderXIcon,
+  KeyRoundIcon,
+  PlugZapIcon,
+  QrCodeIcon,
+  ScrollTextIcon,
+  SettingsIcon,
+  SmartphoneIcon,
+} from 'lucide-react'
 
 import { EmptyState } from '@/components/empty-state'
 import { InlineError } from '@/components/route-states'
@@ -10,13 +19,16 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { AuditLog } from '@/features/audit-log'
 import { DevicesTab } from '@/features/devices-tab'
 import { IntegrationTab } from '@/features/integration-tab'
+import { InvitesTab } from '@/features/invites-tab'
 import { KeysTab } from '@/features/keys-tab'
 import { SettingsTab } from '@/features/settings-tab'
 import { projectsQuery } from '@/lib/queries'
 
-export type ProjectTab = 'integration' | 'devices' | 'keys' | 'settings'
+export const projectTabs = ['integration', 'devices', 'invites', 'keys', 'audit', 'settings'] as const
+export type ProjectTab = (typeof projectTabs)[number]
 
 const route = getRouteApi('/auth/projects/$projectId')
 
@@ -92,9 +104,17 @@ export function ProjectDetailPage() {
             <SmartphoneIcon />
             设备
           </TabsTrigger>
+          <TabsTrigger value="invites">
+            <QrCodeIcon />
+            邀请
+          </TabsTrigger>
           <TabsTrigger value="keys">
             <KeyRoundIcon />
             API Key
+          </TabsTrigger>
+          <TabsTrigger value="audit">
+            <ScrollTextIcon />
+            审计
           </TabsTrigger>
           <TabsTrigger value="settings">
             <SettingsIcon />
@@ -107,8 +127,14 @@ export function ProjectDetailPage() {
         <TabsContent value="devices">
           <DevicesTab project={project} />
         </TabsContent>
+        <TabsContent value="invites">
+          <InvitesTab project={project} />
+        </TabsContent>
         <TabsContent value="keys">
           <KeysTab project={project} />
+        </TabsContent>
+        <TabsContent value="audit">
+          <AuditLog projectId={project.id} />
         </TabsContent>
         <TabsContent value="settings">
           <SettingsTab project={project} />

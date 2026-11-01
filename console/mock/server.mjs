@@ -1,14 +1,23 @@
 #!/usr/bin/env node
-// In-memory mock of the RWD console REST API (docs/protocol.md section 4).
+// In-memory mock of the RWD console REST API (docs/protocol.md sections 4 and 7-12).
 // Also serves ../dist with SPA fallback, so the built console can be exercised without the Go gateway.
 //
-//   node mock/server.mjs                 # http://localhost:4180, password "admin"
+//   node mock/server.mjs                 # http://localhost:4180
 //   PORT=8080 node mock/server.mjs       # stand in for the gateway behind `npm run dev`
 //
-// Fake devices change state every 2 seconds. A project with no devices gets its first device
-// ~6 seconds after its integration endpoint is first polled, to exercise the 接入验证 flow.
+// Accounts (email / password):
+//   admin@example.com / admin        owner
+//   ops@example.com   / ops12345     admin
+//   support@example.com / support123 member
+//
+// Fake devices change state every 2 seconds and are pushed over SSE (GET /v1/api/stream). A project with
+// no devices gets its first device ~6 seconds after its integration endpoint is first polled, to exercise
+// the 接入验证 flow. A device invite is "used" by a fake device 20 seconds after it is created.
+//
+// Mock-only control endpoint (not part of the protocol): POST /__mock/sse?down=1 drops every stream and
+// answers new ones with 503, to exercise the polling fallback; ?down=0 restores it.
 
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createReadStream, existsSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, extname, join, normalize } from 'node:path'
@@ -16,7 +25,14 @@ import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const PASSWORD = process.env.RWD_ADMIN_PASSWORD ?? 'admin'
-const VERSION = '0.1.0-mock'
+const VERSION = '0.2.0-mock'
+const SDK_VERSION = '0.2.0'
+const SDK_BODY =
+  '/* RWD SDK mock */ window.RemoteWebviewDebugger={run:function(){return Promise.resolve({deviceCode:"MOCK-0000",status:"online"})}};'
+const SDK_INTEGRITY = `sha384-${createHash('sha384').update(SDK_BODY).digest('base64')}`
+const LEVELS = ['observe', 'interact', 'advanced']
+const ROLES = ['owner', 'admin', 'member']
+const MIN_PASSWORD = 8
 
 // ---------- helpers ----------
 
@@ -41,11 +57,85 @@ const now = () => Date.now()
 
 // ---------- state ----------
 
-const sessions = new Set()
+const sessions = new Map() // token -> user id
+const users = new Map()
 const projects = new Map()
 const keys = new Map()
 const devices = new Map()
+const deviceInvites = new Map()
 const integrationFirstPoll = new Map()
+const auditLog = [] // oldest first
+let auditSeq = 0
+const streams = new Set() // { res, projectId }
+let sseDown = false
+
+const DEFAULT_POLICY = {
+  approval: 'prompt',
+  maxLevel: 'interact',
+  maskSelectors: [],
+  maskPatterns: [],
+  confirmSelectors: [],
+  helpButton: 'all',
+  helpUsers: [],
+  agentIdleMinutes: 2,
+  attachMaxMinutes: 60,
+  maxOnlineDevices: 0,
+  maxAgents: 0,
+}
+
+function createUser({ email, name, role, password = null, pending = false, disabled = false, createdAt = now(), lastLoginAt = null }) {
+  const u = {
+    id: `usr_${base62(10)}`,
+    email,
+    name,
+    role,
+    disabled,
+    pending,
+    createdAt,
+    lastLoginAt,
+    _password: password,
+    _inviteToken: null,
+    _inviteExpiresAt: 0,
+  }
+  users.set(u.id, u)
+  return u
+}
+
+const memberOut = (u) => ({
+  id: u.id,
+  email: u.email,
+  name: u.name,
+  role: u.role,
+  disabled: u.disabled,
+  pending: u.pending,
+  createdAt: u.createdAt,
+  lastLoginAt: u.lastLoginAt,
+})
+
+function issueMemberInvite(u, host) {
+  u._inviteToken = base62(32)
+  u._inviteExpiresAt = now() + 7 * 86_400_000
+  return `http://${host}/invite/${u._inviteToken}`
+}
+
+function audit(entry) {
+  const e = {
+    id: ++auditSeq,
+    at: now(),
+    projectId: null,
+    actorType: 'system',
+    actorId: 'system',
+    actorName: '系统',
+    target: '',
+    result: 'ok',
+    detail: {},
+    ...entry,
+  }
+  auditLog.push(e)
+  return e
+}
+
+const memberActor = (u) => ({ actorType: 'member', actorId: u.id, actorName: u.name || u.email })
 
 const UAS = {
   ios: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
@@ -64,7 +154,7 @@ const PAGES = [
   { path: '/pay/result', title: '支付结果' },
 ]
 
-function createProject({ name, allowedOrigins = [], createdAt = now() }) {
+function createProject({ name, allowedOrigins = [], createdAt = now(), policy = {}, inviteUrl = '' }) {
   const p = {
     id: `prj_${base62(10)}`,
     name,
@@ -72,6 +162,8 @@ function createProject({ name, allowedOrigins = [], createdAt = now() }) {
     allowedOrigins,
     disabled: false,
     createdAt,
+    policy: { ...DEFAULT_POLICY, ...policy },
+    inviteUrl,
   }
   projects.set(p.id, p)
   return p
@@ -87,6 +179,9 @@ function createKey(projectId, name, extra = {}) {
     createdAt: now(),
     lastUsedAt: null,
     revokedAt: null,
+    maxLevel: 'interact',
+    expiresAt: now() + 90 * 86_400_000,
+    ipAllowlist: [],
     ...extra,
   }
   keys.set(k.id, k)
@@ -123,12 +218,18 @@ function createDevice(projectId, opts = {}) {
     help: opts.help ?? false,
     control: opts.control ?? 'none',
     agent: opts.control && opts.control !== 'none' ? '客服机器人' : null,
+    level: opts.control && opts.control !== 'none' ? (opts.level ?? 'interact') : null,
+    pending: null,
+    invited: opts.invited ?? false,
     firstSeenAt: t - (opts.age ?? Math.floor(rand() * 86_400_000 * 5)),
     lastSeenAt: opts.online === false ? t - (opts.offlineFor ?? Math.floor(rand() * 7_200_000)) : t,
     pages: [],
     timeline: [],
     _labelSeq: 0,
     _cursor: Math.floor(rand() * 3),
+    _sig: '',
+    _stickyPending: false,
+    _resolveAt: 0,
   }
   if (dev.online) {
     const n = opts.pages ?? 1 + Math.floor(rand() * 3)
@@ -187,29 +288,169 @@ function randomEvent(dev, at = now()) {
 function pushEvent(dev, ev) {
   dev.timeline.push(ev)
   if (dev.timeline.length > 100) dev.timeline.splice(0, dev.timeline.length - 100)
+  broadcast(dev.projectId, 'timeline', { deviceId: dev.id, event: ev })
+}
+
+function attachRequest(dev, { sticky = false } = {}) {
+  dev.pending = {
+    kind: 'attach',
+    agent: { name: '客服机器人', keyHint: '…a91f' },
+    levels: ['observe', 'interact'],
+    expiresAt: now() + 30_000,
+  }
+  dev._stickyPending = sticky
+  dev._resolveAt = now() + 6000 + Math.floor(rand() * 6000)
+  pushEvent(dev, { at: now(), page: focusedLabel(dev), kind: 'attach_request', summary: '客服机器人 申请以「可操作」级别接入，等待用户确认' })
+  audit({
+    projectId: dev.projectId,
+    actorType: 'apikey',
+    actorId: 'rwd_sk_live_a91f',
+    actorName: '客服机器人',
+    action: 'attach.request',
+    target: dev.code,
+    detail: { deviceId: dev.id, level: 'interact' },
+  })
+}
+
+function resolveAttach(dev) {
+  const approve = rand() < 0.7
+  dev.pending = null
+  if (approve) {
+    dev.control = 'observe'
+    dev.agent = '客服机器人'
+    dev.level = 'interact'
+    pushEvent(dev, { at: now(), page: focusedLabel(dev), kind: 'approval', summary: '用户批准了接入，级别「可操作」' })
+    pushEvent(dev, { at: now(), page: null, kind: 'agent', summary: '客服机器人 接入了设备' })
+  } else {
+    pushEvent(dev, { at: now(), page: focusedLabel(dev), kind: 'denied', summary: '用户拒绝了接入' })
+  }
+  const base = { projectId: dev.projectId, target: dev.code, detail: { deviceId: dev.id, level: 'interact' } }
+  audit({ ...base, actorType: 'device', actorId: dev.id, actorName: dev.code, action: approve ? 'attach.approve' : 'attach.deny', result: approve ? 'ok' : 'denied' })
+  if (approve) audit({ ...base, actorType: 'apikey', actorId: 'rwd_sk_live_a91f', actorName: '客服机器人', action: 'attach.start' })
 }
 
 // seed data
 {
+  const DAY = 86_400_000
+  const owner = createUser({ email: 'admin@example.com', name: 'Zane', role: 'owner', password: PASSWORD, createdAt: now() - 40 * DAY, lastLoginAt: now() - 3 * 3_600_000 })
+  const ops = createUser({ email: 'ops@example.com', name: '运维小王', role: 'admin', password: 'ops12345', createdAt: now() - 30 * DAY, lastLoginAt: now() - 2 * DAY })
+  const support = createUser({ email: 'support@example.com', name: '客服小李', role: 'member', password: 'support123', createdAt: now() - 20 * DAY, lastLoginAt: now() - 40 * 60_000 })
+  createUser({ email: 'old@example.com', name: '离职同事', role: 'member', password: 'whatever1', disabled: true, createdAt: now() - 35 * DAY, lastLoginAt: now() - 25 * DAY })
+  const pendingUser = createUser({ email: 'newbie@example.com', name: '新同事', role: 'member', pending: true, createdAt: now() - 1 * DAY })
+  pendingUser._inviteToken = base62(32)
+  pendingUser._inviteExpiresAt = now() + 6 * DAY
+
   const demo = createProject({
     name: '商城 App',
     allowedOrigins: ['https://m.shop.example.com', 'https://*.shop.example.com'],
-    createdAt: now() - 12 * 86_400_000,
+    createdAt: now() - 12 * DAY,
+    policy: {
+      maskSelectors: ['.user-phone', '[name="idCard"]'],
+      maskPatterns: [{ name: '手机号', regex: '1[3-9]\\d{9}' }],
+      confirmSelectors: ['#submit-order', '.btn-pay'],
+    },
+    inviteUrl: 'https://m.shop.example.com/help',
   })
-  createDevice(demo.id, { platform: 'ios', help: true, pages: 3, userId: 'u_20391', events: 18 })
+  const helpDev = createDevice(demo.id, { platform: 'ios', help: true, pages: 3, userId: 'u_20391', events: 18 })
   createDevice(demo.id, { platform: 'android', control: 'agent', pages: 2, userId: 'u_77812' })
   createDevice(demo.id, { platform: 'ios', control: 'user', pages: 1, userId: 'u_13002' })
-  createDevice(demo.id, { platform: 'android', control: 'observe', pages: 2 })
+  createDevice(demo.id, { platform: 'android', control: 'observe', level: 'observe', pages: 2 })
+  const pendingDev = createDevice(demo.id, { platform: 'android', pages: 1, userId: 'u_55120' })
+  attachRequest(pendingDev, { sticky: true })
+  const invitedDev = createDevice(demo.id, { platform: 'ios', help: true, pages: 1, userId: 'u_30017', invited: true, events: 4 })
+  invitedDev.timeline.push({ at: now() - 90_000, page: 'p1', kind: 'invite', summary: '通过邀请「工单 #4790 优惠券无法使用」接入' })
   createDevice(demo.id, { platform: 'web', pages: 1, userId: null })
   createDevice(demo.id, { platform: 'android', online: false, offlineFor: 25 * 60_000 })
   createDevice(demo.id, { platform: 'ios', online: false, offlineFor: 3 * 3_600_000 })
-  createDevice(demo.id, { platform: 'android', online: false, offlineFor: 2 * 86_400_000 })
-  createKey(demo.id, '客服机器人', { createdAt: now() - 10 * 86_400_000, lastUsedAt: now() - 4 * 60_000 })
-  createKey(demo.id, 'Zane 本地调试', { createdAt: now() - 6 * 86_400_000, lastUsedAt: now() - 2 * 86_400_000 })
-  createKey(demo.id, '旧 CI Key', { createdAt: now() - 30 * 86_400_000, lastUsedAt: now() - 20 * 86_400_000, revokedAt: now() - 9 * 86_400_000 })
+  createDevice(demo.id, { platform: 'android', online: false, offlineFor: 2 * DAY })
+  const botKey = createKey(demo.id, '客服机器人', { createdAt: now() - 10 * DAY, lastUsedAt: now() - 4 * 60_000, expiresAt: now() + 80 * DAY })
+  createKey(demo.id, 'Zane 本地调试', {
+    createdAt: now() - 6 * DAY,
+    lastUsedAt: now() - 2 * DAY,
+    maxLevel: 'advanced',
+    expiresAt: now() + 1 * DAY,
+    ipAllowlist: ['203.0.113.7/32', '10.0.0.0/8'],
+  })
+  createKey(demo.id, '压测脚本', { createdAt: now() - 40 * DAY, lastUsedAt: now() - 12 * DAY, maxLevel: 'observe', expiresAt: now() - 3 * DAY })
+  createKey(demo.id, '旧 CI Key', { createdAt: now() - 30 * DAY, lastUsedAt: now() - 20 * DAY, revokedAt: now() - 9 * DAY, expiresAt: null })
 
-  const ops = createProject({ name: '运营活动 H5', allowedOrigins: [], createdAt: now() - 3 * 86_400_000 })
-  createDevice(ops.id, { platform: 'web', online: false, offlineFor: 26 * 3_600_000, pages: 0 })
+  const inv = (extra) => {
+    const token = base62(24)
+    const d = {
+      id: `inv_${base62(10)}`,
+      note: '',
+      link: `https://m.shop.example.com/help?rwd_invite=${token}`,
+      expiresAt: now() + 30 * 60_000,
+      usedAt: null,
+      deviceId: null,
+      createdBy: '客服小李',
+      projectId: demo.id,
+      _createdAt: now(),
+      ...extra,
+    }
+    deviceInvites.set(d.id, d)
+    return d
+  }
+  inv({ note: '工单 #4821 支付后页面空白', expiresAt: now() + 100 * 60_000, createdBy: 'Zane', _createdAt: now() - 8 * 60_000 })
+  inv({ note: '工单 #4790 优惠券无法使用', usedAt: now() - 90_000, deviceId: invitedDev.id, expiresAt: now() + 10 * 60_000, _createdAt: now() - 20 * 60_000 })
+  inv({ note: '工单 #4702 地址保存失败', expiresAt: now() - 2 * DAY, _createdAt: now() - 2 * DAY - 30 * 60_000 })
+
+  const ops2 = createProject({ name: '运营活动 H5', allowedOrigins: [], createdAt: now() - 3 * DAY, policy: { approval: 'none', helpButton: 'off' } })
+  createDevice(ops2.id, { platform: 'web', online: false, offlineFor: 26 * 3_600_000, pages: 0 })
+
+  // ~30 days of fake audit history, oldest first.
+  const devs = [...devices.values()].filter((d) => d.projectId === demo.id)
+  const people = [owner, ops, support]
+  const methods = ['rwd.snapshot', 'rwd.snapshot', 'rwd.click', 'rwd.fill', 'rwd.console', 'rwd.network', 'rwd.screenshot', 'rwd.scroll', 'rwd.navigate', 'rwd.waitFor']
+  const history = []
+  let t = now() - 30 * DAY
+  while (t < now() - 5 * 60_000) {
+    t += Math.floor(rand() * 2 * 3_600_000)
+    const dev = pick(devs)
+    const r = rand()
+    const deviceTarget = { projectId: demo.id, target: dev.code }
+    const bot = { actorType: 'apikey', actorId: botKey.prefix, actorName: '客服机器人' }
+    if (r < 0.45) {
+      const method = pick(methods)
+      const failed = rand() < 0.08
+      history.push({ at: t, ...deviceTarget, ...bot, action: 'rpc', result: failed ? 'error' : 'ok', detail: { deviceId: dev.id, method, page: `p${1 + Math.floor(rand() * 3)}`, latencyMs: 40 + Math.floor(rand() * 400), ...(failed ? { error: pick(['timeout', 'not_found', 'not_interactable']) } : {}) } })
+    } else if (r < 0.55) {
+      history.push({ at: t, ...deviceTarget, ...bot, action: 'attach.request', detail: { deviceId: dev.id, level: 'interact' } })
+      const ok = rand() < 0.75
+      history.push({ at: t + 8000, ...deviceTarget, actorType: 'device', actorId: dev.id, actorName: dev.code, action: ok ? 'attach.approve' : rand() < 0.5 ? 'attach.deny' : 'attach.timeout', result: ok ? 'ok' : 'denied', detail: { deviceId: dev.id, level: 'interact' } })
+      if (ok) {
+        history.push({ at: t + 8500, ...deviceTarget, ...bot, action: 'attach.start', detail: { deviceId: dev.id, level: 'interact' } })
+        history.push({ at: t + 600_000, ...deviceTarget, ...bot, action: 'attach.end', detail: { deviceId: dev.id, durationSec: 590 } })
+      }
+    } else if (r < 0.6) {
+      history.push({ at: t, ...deviceTarget, ...bot, action: 'policy.denied', result: 'denied', detail: { deviceId: dev.id, method: 'rwd.evaluate', required: 'advanced', level: 'interact' } })
+    } else if (r < 0.66) {
+      history.push({ at: t, ...deviceTarget, actorType: 'device', actorId: dev.id, actorName: dev.code, action: pick(['control.takeover', 'control.handback', 'control.end']), detail: { deviceId: dev.id } })
+    } else if (r < 0.78) {
+      const u = pick(people)
+      const failed = rand() < 0.15
+      history.push({ at: t, ...(failed ? { actorType: 'system', actorId: u.email, actorName: u.email } : memberActor(u)), action: failed ? 'auth.login_failed' : 'auth.login', target: u.email, result: failed ? 'denied' : 'ok', detail: { ip: pick(['203.0.113.7', '198.51.100.23', '192.0.2.44']) } })
+    } else if (r < 0.84) {
+      const u = pick([owner, ops])
+      history.push({ at: t, projectId: demo.id, ...memberActor(u), action: 'project.update', target: demo.name, detail: { fields: [pick(['policy.maskPatterns', 'policy.approval', 'allowedOrigins', 'inviteUrl'])] } })
+    } else if (r < 0.9) {
+      history.push({ at: t, ...deviceTarget, ...memberActor(support), action: 'device.end', detail: { deviceId: dev.id } })
+    } else if (r < 0.95) {
+      history.push({ at: t, projectId: demo.id, ...memberActor(support), action: 'invite.create', target: '工单', detail: { note: `工单 #${4000 + Math.floor(rand() * 800)}` } })
+      history.push({ at: t + 120_000, ...deviceTarget, actorType: 'device', actorId: dev.id, actorName: dev.code, action: 'invite.use', detail: { deviceId: dev.id } })
+    } else {
+      history.push({ at: t, projectId: demo.id, ...memberActor(owner), action: pick(['key.create', 'key.revoke']), target: botKey.prefix, detail: { name: '客服机器人' } })
+    }
+  }
+  history.push({ at: now() - 20 * DAY, ...memberActor(owner), action: 'member.invite', target: support.email, detail: { role: 'member' } })
+  history.push({ at: now() - 20 * DAY + 3_600_000, ...memberActor(support), action: 'member.accept', target: support.email })
+  history.push({ at: now() - 1 * DAY, ...memberActor(owner), action: 'member.invite', target: pendingUser.email, detail: { role: 'member' } })
+  history.sort((a, b) => a.at - b.at)
+  for (const h of history) if (h.at < now() - 60_000) audit(h)
+  // The live attach request above happened "now"; keep the log in time order.
+  auditLog.sort((a, b) => a.at - b.at || a.id - b.id)
+  auditLog.forEach((e, i) => (e.id = i + 1))
+  auditSeq = auditLog.length
 }
 
 // ---------- simulation ----------
@@ -227,6 +468,12 @@ setInterval(() => {
       continue
     }
     dev.lastSeenAt = t
+    if (dev.pending) {
+      // The seeded request stays pending forever (renewed) so it can be screenshotted.
+      if (dev._stickyPending) {
+        if (dev.pending.expiresAt - t < 5000) dev.pending.expiresAt = t + 30_000
+      } else if (t >= dev._resolveAt) resolveAttach(dev)
+    }
     const r = rand()
     if (r < 0.25) {
       pushEvent(dev, randomEvent(dev, t))
@@ -260,11 +507,57 @@ setInterval(() => {
     } else if (r < 0.355 && !dev.help && dev.control === 'none') {
       dev.help = true
       pushEvent(dev, { at: t, page: focusedLabel(dev), kind: 'help', summary: '用户点击了求助' })
-    } else if (r < 0.36 && dev.control === 'none' && !dev.help) {
+    } else if (r < 0.36 && dev.control === 'none' && !dev.help && !dev.pending) {
       setOffline(dev)
+    } else if (r < 0.365 && dev.control === 'none' && !dev.help && !dev.pending) {
+      attachRequest(dev)
     }
   }
+  for (const [projectId, firstPoll] of integrationFirstPoll) {
+    const p = projects.get(projectId)
+    if (!p || p.disabled || t - firstPoll < 6000) continue
+    integrationFirstPoll.delete(projectId)
+    if ([...devices.values()].some((d) => d.projectId === projectId)) continue
+    const dev = createDevice(projectId, { platform: 'ios', pages: 1, events: 2, age: 0, userId: 'u_demo' })
+    dev.firstSeenAt = now()
+  }
+  for (const inv of deviceInvites.values()) {
+    if (!inv.usedAt && inv._autoUseAt && t >= inv._autoUseAt && inv.expiresAt > t) useInvite(inv)
+  }
+  for (const dev of devices.values()) syncDevice(dev)
 }, 2000)
+
+function useInvite(inv) {
+  const dev = createDevice(inv.projectId, { platform: 'ios', help: true, pages: 1, events: 1, age: 0, userId: 'u_48210', invited: true })
+  dev.firstSeenAt = now()
+  inv.usedAt = now()
+  inv.deviceId = dev.id
+  pushEvent(dev, { at: now(), page: 'p1', kind: 'invite', summary: `通过邀请「${inv.note}」接入` })
+  audit({ projectId: inv.projectId, actorType: 'device', actorId: dev.id, actorName: dev.code, action: 'invite.use', target: dev.code, detail: { deviceId: dev.id, inviteId: inv.id, note: inv.note } })
+}
+
+/** Pushes a `device` event when anything but lastSeenAt changed. */
+function syncDevice(dev) {
+  const out = deviceOut(dev)
+  const sig = JSON.stringify({ ...out, lastSeenAt: 0 })
+  if (sig === dev._sig) return
+  dev._sig = sig
+  broadcast(dev.projectId, 'device', out)
+}
+
+// ---------- SSE ----------
+
+function sse(res, event, data) {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+}
+
+function broadcast(projectId, event, data) {
+  for (const c of streams) if (c.projectId === projectId) sse(c.res, event, data)
+}
+
+setInterval(() => {
+  for (const c of streams) sse(c.res, 'ping', {})
+}, 25_000)
 
 function focusedLabel(dev) {
   return (dev.pages.find((p) => p.focused) ?? dev.pages.find((p) => p.visibility === 'visible'))?.label ?? null
@@ -274,6 +567,8 @@ function setOffline(dev) {
   dev.online = false
   dev.pages = []
   dev.help = false
+  dev.pending = null
+  dev.level = null
   if (dev.control !== 'none') pushEvent(dev, { at: now(), page: null, kind: 'agent_disconnect', summary: '设备离线，agent 已断开' })
   dev.control = 'none'
   dev.agent = null
@@ -296,14 +591,16 @@ function projectOut(p) {
   return { ...p, onlineDevices: list.filter((d) => d.online).length, totalDevices: list.length }
 }
 
+const publicFields = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('_')))
+
 function deviceOut(d) {
-  const { pages, timeline, _labelSeq, _cursor, ...rest } = d
+  const { pages, timeline, ...rest } = publicFields(d)
   const cur = pages.find((p) => p.focused) ?? pages.find((p) => p.visibility === 'visible') ?? null
   return { ...rest, pages: pages.length, sdk: '0.1.0', currentPage: cur && { label: cur.label, url: cur.url, title: cur.title } }
 }
 
 function deviceDetailOut(d) {
-  const { _labelSeq, _cursor, ...rest } = d
+  const rest = publicFields(d)
   return { ...rest, sdk: '0.1.0', pages: d.pages.map((p) => ({ ...p, selected: p.focused && d.control !== 'none' })), timeline: d.timeline.slice(-100) }
 }
 
@@ -376,40 +673,218 @@ function cookies(req) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+const forbidden = (res) => fail(res, 403, 'forbidden', '没有权限执行该操作')
+const isManager = (u) => u.role === 'owner' || u.role === 'admin'
+
+function validCidr(s) {
+  return /^(\d{1,3}(\.\d{1,3}){3})(\/\d{1,2})?$/.test(s) || /^[0-9a-f:]+(\/\d{1,3})?$/i.test(s)
+}
+
+/** Validates and merges a policy patch; returns an error message or null. */
+function applyPolicy(p, patch) {
+  if (typeof patch !== 'object' || patch === null) return 'policy 格式错误'
+  const next = { ...p.policy }
+  for (const [k, v] of Object.entries(patch)) {
+    if (!(k in DEFAULT_POLICY)) return `未知的策略字段 ${k}`
+    if (k === 'approval' && !['none', 'prompt'].includes(v)) return 'approval 取值错误'
+    if (k === 'maxLevel' && !LEVELS.includes(v)) return 'maxLevel 取值错误'
+    if (k === 'helpButton' && !['off', 'all', 'listed'].includes(v)) return 'helpButton 取值错误'
+    if (['maskSelectors', 'confirmSelectors', 'helpUsers'].includes(k) && !(Array.isArray(v) && v.every((x) => typeof x === 'string'))) return `${k} 应为字符串数组`
+    if (k === 'maskPatterns') {
+      if (!Array.isArray(v)) return 'maskPatterns 应为数组'
+      for (const m of v) {
+        if (!m?.name || typeof m.regex !== 'string') return 'maskPatterns 每项需要 name 和 regex'
+        try {
+          new RegExp(m.regex)
+        } catch {
+          return `正则「${m.name}」无效`
+        }
+      }
+    }
+    if (['agentIdleMinutes', 'attachMaxMinutes', 'maxOnlineDevices', 'maxAgents'].includes(k) && !(Number.isInteger(v) && v >= 0)) return `${k} 应为非负整数`
+    next[k] = v
+  }
+  p.policy = next
+  return null
+}
+
+function inviteOut(inv) {
+  return publicFields(Object.fromEntries(Object.entries(inv).filter(([k]) => k !== 'projectId')))
+}
+
+async function handleStream(req, res, url, user) {
+  const p = projects.get(url.searchParams.get('project') ?? '')
+  if (!p) return fail(res, 404, 'not_found', '项目不存在')
+  if (sseDown) return fail(res, 503, 'unavailable', '实时推送暂不可用（mock）')
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' })
+  res.write('retry: 3000\n\n')
+  const client = { res, projectId: p.id, userId: user.id }
+  streams.add(client)
+  req.on('close', () => streams.delete(client))
+}
+
 async function handleApi(req, res, url) {
   const path = url.pathname.slice('/v1/api'.length) || '/'
   const method = req.method
   if (method !== 'GET' && req.headers['x-rwd-csrf'] !== '1') return fail(res, 403, 'csrf', '缺少 X-RWD-CSRF 请求头')
+  const host = req.headers.host
+  let m
+
+  if (method === 'GET' && path === '/config') {
+    return send(res, 200, { gatewayUrl: `http://${host}/v1`, version: VERSION, sdkVersion: SDK_VERSION, sdkIntegrity: SDK_INTEGRITY })
+  }
 
   if (method === 'POST' && path === '/auth/login') {
-    const body = await readBody(req)
+    const body = (await readBody(req)) ?? {}
     await sleep(250)
-    if (!body || body.password !== PASSWORD) return fail(res, 401, 'invalid_password', '密码错误')
+    const email = String(body.email ?? '').trim().toLowerCase()
+    const u = [...users.values()].find((x) => x.email === email)
+    if (!u || u.pending || !u._password || body.password !== u._password) {
+      audit({ actorType: 'system', actorId: email || '?', actorName: email || '?', action: 'auth.login_failed', target: email, result: 'denied' })
+      return fail(res, 401, 'bad_password', '邮箱或密码错误')
+    }
+    if (u.disabled) {
+      audit({ ...memberActor(u), action: 'auth.login_failed', target: email, result: 'denied', detail: { reason: '账号已停用' } })
+      return fail(res, 403, 'account_disabled', '账号已停用，请联系项目所有者')
+    }
+    u.lastLoginAt = now()
+    audit({ ...memberActor(u), action: 'auth.login', target: u.email })
     const token = base62(32)
-    sessions.add(token)
+    sessions.set(token, u.id)
     return send(res, 200, { ok: true }, { 'Set-Cookie': `rwd_session=${token}; Path=/; HttpOnly; SameSite=Lax` })
   }
 
   const token = cookies(req).rwd_session
-  const authed = token && sessions.has(token)
   if (method === 'POST' && path === '/auth/logout') {
     if (token) sessions.delete(token)
     return send(res, 200, { ok: true }, { 'Set-Cookie': 'rwd_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' })
   }
-  if (!authed) return fail(res, 401, 'unauthorized', '未登录')
+
+  // Public: member invite links (section 10.1).
+  if ((m = path.match(/^\/invites\/([^/]+)(\/accept)?$/))) {
+    const u = [...users.values()].find((x) => x._inviteToken && x._inviteToken === m[1])
+    if (!u) return fail(res, 404, 'not_found', '邀请不存在或已被使用')
+    if (u._inviteExpiresAt < now()) return fail(res, 410, 'expired', '邀请已过期')
+    if (!m[2] && method === 'GET') return send(res, 200, { email: u.email, name: u.name })
+    if (m[2] && method === 'POST') {
+      const body = (await readBody(req)) ?? {}
+      if (typeof body.password !== 'string' || body.password.length < MIN_PASSWORD) return fail(res, 400, 'weak_password', `密码至少 ${MIN_PASSWORD} 位`)
+      if (typeof body.name === 'string' && body.name.trim()) u.name = body.name.trim()
+      u._password = body.password
+      u._inviteToken = null
+      u.pending = false
+      u.lastLoginAt = now()
+      audit({ ...memberActor(u), action: 'member.accept', target: u.email })
+      const t = base62(32)
+      sessions.set(t, u.id)
+      return send(res, 200, { ok: true }, { 'Set-Cookie': `rwd_session=${t}; Path=/; HttpOnly; SameSite=Lax` })
+    }
+  }
+
+  const user = token ? users.get(sessions.get(token)) : undefined
+  if (!user || user.disabled) return fail(res, 401, 'unauthorized', '未登录')
+
+  if (method === 'GET' && path === '/stream') return handleStream(req, res, url, user)
 
   await sleep(60 + Math.floor(Math.random() * 120))
-  let m
 
-  if (method === 'GET' && path === '/me') return send(res, 200, { admin: true })
-  if (method === 'GET' && path === '/config') return send(res, 200, { gatewayUrl: `http://${req.headers.host}/v1`, version: VERSION })
+  if (method === 'GET' && path === '/me') return send(res, 200, { id: user.id, email: user.email, name: user.name, role: user.role })
+  if (method === 'POST' && path === '/me/password') {
+    const body = (await readBody(req)) ?? {}
+    if (body.oldPassword !== user._password) return fail(res, 400, 'bad_password', '当前密码不正确')
+    if (typeof body.newPassword !== 'string' || body.newPassword.length < MIN_PASSWORD) return fail(res, 400, 'weak_password', `新密码至少 ${MIN_PASSWORD} 位`)
+    user._password = body.newPassword
+    return send(res, 200, { ok: true })
+  }
 
+  // ---- members ----
+  if (path === '/members') {
+    if (method === 'GET') {
+      if (!isManager(user)) return forbidden(res)
+      return send(res, 200, { members: [...users.values()].map(memberOut) })
+    }
+    if (method === 'POST') {
+      if (user.role !== 'owner') return forbidden(res)
+      const body = (await readBody(req)) ?? {}
+      const email = String(body.email ?? '').trim().toLowerCase()
+      if (!/^[^\s@]+@[^\s@]+$/.test(email)) return fail(res, 400, 'bad_request', '邮箱格式不正确')
+      if (!ROLES.includes(body.role)) return fail(res, 400, 'bad_request', '角色不正确')
+      if ([...users.values()].some((x) => x.email === email)) return fail(res, 409, 'conflict', '该邮箱已经是成员')
+      const u = createUser({ email, name: String(body.name ?? '').trim(), role: body.role, pending: true })
+      const inviteUrl = issueMemberInvite(u, host)
+      audit({ ...memberActor(user), action: 'member.invite', target: email, detail: { role: u.role } })
+      return send(res, 200, { ...memberOut(u), inviteUrl })
+    }
+  }
+  if ((m = path.match(/^\/members\/([^/]+)$/))) {
+    if (user.role !== 'owner') return forbidden(res)
+    const u = users.get(m[1])
+    if (!u) return fail(res, 404, 'not_found', '成员不存在')
+    if (u.id === user.id) return fail(res, 400, 'bad_request', '不能修改自己的账号')
+    const owners = [...users.values()].filter((x) => x.role === 'owner' && !x.disabled)
+    if (method === 'PATCH') {
+      const body = (await readBody(req)) ?? {}
+      if (body.role !== undefined && !ROLES.includes(body.role)) return fail(res, 400, 'bad_request', '角色不正确')
+      if (u.role === 'owner' && owners.length <= 1 && ((body.role && body.role !== 'owner') || body.disabled)) {
+        return fail(res, 400, 'last_owner', '至少需要保留一个所有者')
+      }
+      const before = { role: u.role, disabled: u.disabled }
+      if (body.role) u.role = body.role
+      if (typeof body.disabled === 'boolean') u.disabled = body.disabled
+      if (typeof body.name === 'string') u.name = body.name
+      if (u.disabled) for (const [t, id] of sessions) if (id === u.id) sessions.delete(t)
+      audit({ ...memberActor(user), action: 'member.update', target: u.email, detail: { before, after: { role: u.role, disabled: u.disabled } } })
+      return send(res, 200, memberOut(u))
+    }
+    if (method === 'DELETE') {
+      if (u.role === 'owner' && owners.length <= 1) return fail(res, 400, 'last_owner', '至少需要保留一个所有者')
+      users.delete(u.id)
+      for (const [t, id] of sessions) if (id === u.id) sessions.delete(t)
+      audit({ ...memberActor(user), action: 'member.delete', target: u.email })
+      return send(res, 200, { ok: true })
+    }
+  }
+
+  // ---- audit ----
+  if (method === 'GET' && path === '/audit') {
+    const q = url.searchParams
+    const project = q.get('project')
+    const device = q.get('device')?.toLowerCase()
+    const actor = q.get('actor')?.toLowerCase()
+    const action = q.get('action')
+    const from = Number(q.get('from') || 0)
+    const to = Number(q.get('to') || 0)
+    const before = Number(q.get('before') || 0)
+    const limit = Math.min(200, Math.max(1, Number(q.get('limit') || 50)))
+    const out = []
+    let more = false
+    for (let i = auditLog.length - 1; i >= 0; i--) {
+      const e = auditLog[i]
+      if (before && e.id >= before) continue
+      if (project && e.projectId !== project) continue
+      if (action && e.action !== action) continue
+      if (from && e.at < from) continue
+      if (to && e.at > to) continue
+      if (device && !(e.target.toLowerCase() === device || String(e.detail?.deviceId ?? '').toLowerCase() === device)) continue
+      if (actor && !(e.actorId.toLowerCase().includes(actor) || e.actorName.toLowerCase().includes(actor))) continue
+      if (out.length === limit) {
+        more = true
+        break
+      }
+      out.push(e)
+    }
+    return send(res, 200, { events: out, nextBefore: more ? out.at(-1).id : null })
+  }
+
+  // ---- projects ----
   if (path === '/projects') {
     if (method === 'GET') return send(res, 200, { projects: [...projects.values()].map(projectOut) })
     if (method === 'POST') {
+      if (!isManager(user)) return forbidden(res)
       const body = await readBody(req)
       if (!body?.name?.trim()) return fail(res, 400, 'bad_request', '项目名称不能为空')
       const p = createProject({ name: body.name.trim(), allowedOrigins: body.allowedOrigins ?? [] })
+      audit({ projectId: p.id, ...memberActor(user), action: 'project.create', target: p.name })
       return send(res, 200, projectOut(p))
     }
   }
@@ -418,35 +893,43 @@ async function handleApi(req, res, url) {
     const p = projects.get(m[1])
     if (!p) return fail(res, 404, 'not_found', '项目不存在')
     const sub = m[2] ?? ''
+    const manager = isManager(user)
+    if (sub === '' && method === 'GET') return send(res, 200, projectOut(p))
     if (sub === '' && method === 'PATCH') {
+      if (!manager) return forbidden(res)
       const body = (await readBody(req)) ?? {}
+      if (body.policy !== undefined) {
+        const error = applyPolicy(p, body.policy)
+        if (error) return fail(res, 400, 'bad_request', error)
+      }
       if (typeof body.name === 'string') p.name = body.name
       if (Array.isArray(body.allowedOrigins)) p.allowedOrigins = body.allowedOrigins
       if (typeof body.disabled === 'boolean') p.disabled = body.disabled
+      if (typeof body.inviteUrl === 'string') p.inviteUrl = body.inviteUrl
+      const fields = Object.keys(body).flatMap((k) => (k === 'policy' ? Object.keys(body.policy).map((f) => `policy.${f}`) : [k]))
+      audit({ projectId: p.id, ...memberActor(user), action: 'project.update', target: p.name, detail: { fields } })
       return send(res, 200, projectOut(p))
     }
     if (sub === '' && method === 'DELETE') {
+      if (!manager) return forbidden(res)
       projects.delete(p.id)
       for (const [id, d] of devices) if (d.projectId === p.id) devices.delete(id)
       for (const [id, k] of keys) if (k.projectId === p.id) keys.delete(id)
+      audit({ projectId: p.id, ...memberActor(user), action: 'project.delete', target: p.name })
       return send(res, 200, { ok: true })
     }
     if (sub === '/rotate-app-key' && method === 'POST') {
+      if (!manager) return forbidden(res)
       p.appKey = `rwd_pk_${base62(24)}`
+      audit({ projectId: p.id, ...memberActor(user), action: 'project.rotate_app_key', target: p.name })
       return send(res, 200, projectOut(p))
     }
     if (sub === '/integration' && method === 'GET') {
       const list = [...devices.values()].filter((d) => d.projectId === p.id)
-      if (!list.length && !p.disabled) {
-        if (!integrationFirstPoll.has(p.id)) integrationFirstPoll.set(p.id, now())
-        if (now() - integrationFirstPoll.get(p.id) > 6000) {
-          const dev = createDevice(p.id, { platform: 'ios', pages: 1, events: 2, age: 0, userId: 'u_demo' })
-          dev.firstSeenAt = now()
-          list.push(dev)
-        }
-      }
+      // The simulation brings the first device online ~6 seconds later (and pushes it over SSE).
+      if (!list.length && !integrationFirstPoll.has(p.id)) integrationFirstPoll.set(p.id, now())
       const sorted = [...list].sort((a, b) => b.lastSeenAt - a.lastSeenAt)
-      const gatewayUrl = `http://${req.headers.host}/v1`
+      const gatewayUrl = `http://${host}/v1`
       return send(res, 200, {
         appKey: p.appKey,
         gatewayUrl,
@@ -460,9 +943,18 @@ async function handleApi(req, res, url) {
       return send(res, 200, { keys: [...keys.values()].filter((k) => k.projectId === p.id) })
     }
     if (sub === '/keys' && method === 'POST') {
+      if (!manager) return forbidden(res)
       const body = await readBody(req)
       if (!body?.name?.trim()) return fail(res, 400, 'bad_request', '名称不能为空')
-      return send(res, 200, createKey(p.id, body.name.trim()))
+      const maxLevel = body.maxLevel ?? 'interact'
+      if (!LEVELS.includes(maxLevel)) return fail(res, 400, 'bad_request', 'maxLevel 取值错误')
+      const days = body.expiresInDays ?? 90
+      if (!Number.isInteger(days) || days < 0) return fail(res, 400, 'bad_request', 'expiresInDays 应为非负整数')
+      const ipAllowlist = body.ipAllowlist ?? []
+      if (!Array.isArray(ipAllowlist) || !ipAllowlist.every(validCidr)) return fail(res, 400, 'bad_request', 'IP 白名单格式不正确')
+      const created = createKey(p.id, body.name.trim(), { maxLevel, expiresAt: days ? now() + days * 86_400_000 : null, ipAllowlist })
+      audit({ projectId: p.id, ...memberActor(user), action: 'key.create', target: created.prefix, detail: { name: created.name, maxLevel, expiresInDays: days, ipAllowlist } })
+      return send(res, 200, created)
     }
     if (sub === '/devices' && method === 'GET') {
       const status = url.searchParams.get('status') ?? 'online'
@@ -471,12 +963,49 @@ async function handleApi(req, res, url) {
       else if (status === 'waiting') list = list.filter((d) => d.help)
       return send(res, 200, { devices: list.sort(sortDevices).map(deviceOut) })
     }
+    if (sub === '/invites' && method === 'GET') {
+      return send(res, 200, { invites: [...deviceInvites.values()].filter((i) => i.projectId === p.id).map(inviteOut) })
+    }
+    if (sub === '/invites' && method === 'POST') {
+      if (!manager) return forbidden(res)
+      const body = (await readBody(req)) ?? {}
+      if (!String(body.note ?? '').trim()) return fail(res, 400, 'bad_request', '备注不能为空')
+      const base = String(body.url || p.inviteUrl || '')
+      if (!/^https?:\/\//.test(base)) return fail(res, 400, 'bad_request', '没有可用的邀请地址')
+      const minutes = body.expiresInMinutes ?? 30
+      const t = base62(24)
+      const inv = {
+        id: `inv_${base62(10)}`,
+        note: String(body.note).trim(),
+        link: `${base}${base.includes('?') ? '&' : '?'}rwd_invite=${t}`,
+        expiresAt: now() + minutes * 60_000,
+        usedAt: null,
+        deviceId: null,
+        createdBy: user.name || user.email,
+        projectId: p.id,
+        _autoUseAt: now() + 20_000,
+      }
+      deviceInvites.set(inv.id, inv)
+      audit({ projectId: p.id, ...memberActor(user), action: 'invite.create', target: inv.id, detail: { note: inv.note, expiresInMinutes: minutes } })
+      return send(res, 200, inviteOut(inv))
+    }
+  }
+
+  if ((m = path.match(/^\/device-invites\/([^/]+)$/)) && method === 'DELETE') {
+    if (!isManager(user)) return forbidden(res)
+    const inv = deviceInvites.get(m[1])
+    if (!inv) return fail(res, 404, 'not_found', '邀请不存在')
+    deviceInvites.delete(inv.id)
+    audit({ projectId: inv.projectId, ...memberActor(user), action: 'invite.delete', target: inv.id, detail: { note: inv.note } })
+    return send(res, 200, { ok: true })
   }
 
   if ((m = path.match(/^\/keys\/([^/]+)$/)) && method === 'DELETE') {
+    if (!isManager(user)) return forbidden(res)
     const k = keys.get(m[1])
     if (!k) return fail(res, 404, 'not_found', 'Key 不存在')
     k.revokedAt ??= now()
+    audit({ projectId: k.projectId, ...memberActor(user), action: 'key.revoke', target: k.prefix, detail: { name: k.name } })
     return send(res, 200, { ok: true })
   }
 
@@ -501,11 +1030,15 @@ async function handleApi(req, res, url) {
       })
     }
     if (sub === '/end' && method === 'POST') {
-      if (d.control !== 'none') pushEvent(d, { at: now(), page: null, kind: 'agent_disconnect', summary: '管理员结束了调试，agent 已断开' })
+      if (d.control !== 'none') pushEvent(d, { at: now(), page: null, kind: 'agent_disconnect', summary: `${user.name || user.email} 在控制台结束了调试，agent 已断开` })
       d.control = 'none'
       d.agent = null
+      d.level = null
+      d.pending = null
       d.help = false
       d.pages.forEach((p) => (p.focused = false))
+      audit({ projectId: d.projectId, ...memberActor(user), action: 'device.end', target: d.code, detail: { deviceId: d.id } })
+      syncDevice(d)
       return send(res, 200, { ok: true })
     }
   }
@@ -546,9 +1079,14 @@ export function startServer({ port = Number(process.env.PORT ?? 4180), distDir =
     try {
       if (url.pathname.startsWith('/v1/api/') || url.pathname === '/v1/api') return await handleApi(req, res, url)
       if (url.pathname === '/v1/healthz') return send(res, 200, { ok: true, version: VERSION })
-      if (url.pathname === '/v1/sdk.js') {
-        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
-        return res.end('/* RWD SDK mock */ window.RemoteWebviewDebugger={run:function(){return Promise.resolve({deviceCode:"MOCK-0000",status:"online"})}};')
+      if (url.pathname === '/v1/sdk.js' || url.pathname === `/v1/sdk/${SDK_VERSION}/sdk.js`) {
+        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Access-Control-Allow-Origin': '*' })
+        return res.end(SDK_BODY)
+      }
+      if (url.pathname === '/__mock/sse' && req.method === 'POST') {
+        sseDown = url.searchParams.get('down') === '1'
+        if (sseDown) for (const c of streams) c.res.end()
+        return send(res, 200, { sseDown })
       }
       if (url.pathname.startsWith('/v1/')) return fail(res, 404, 'not_found', 'mock 不支持该地址')
       return serveStatic(req, res, url, distDir)
@@ -563,5 +1101,8 @@ export function startServer({ port = Number(process.env.PORT ?? 4180), distDir =
 if (process.argv[1] && fileURLToPath(import.meta.url) === normalize(process.argv[1])) {
   const server = await startServer()
   const { port } = server.address()
-  console.log(`RWD mock gateway on http://localhost:${port}  (password: ${PASSWORD})`)
+  console.log(`RWD mock gateway on http://localhost:${port}`)
+  console.log(`  owner  admin@example.com / ${PASSWORD}`)
+  console.log('  admin  ops@example.com / ops12345')
+  console.log('  member support@example.com / support123')
 }

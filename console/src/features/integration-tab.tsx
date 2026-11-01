@@ -24,17 +24,21 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { TestResultView } from '@/features/test-result'
 import { api } from '@/lib/api'
 import { formatDate, invalidOrigins, parseOrigins, platformLabel, relativeTime, summarizeUA } from '@/lib/format'
+import { useCan } from '@/lib/permissions'
 import { configQuery, integrationQuery, projectsQuery } from '@/lib/queries'
-import { androidSnippet, h5Snippet, iosSnippet } from '@/lib/snippets'
-import type { Integration, Project } from '@/lib/types'
+import { androidSnippet, h5PinnedSnippet, h5Snippet, iosSnippet, pinnedSdkUrl } from '@/lib/snippets'
+import { useProjectStream } from '@/lib/stream'
+import type { GatewayConfig, Integration, Project } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 export function IntegrationTab({ project }: { project: Project }) {
   const config = useQuery(configQuery)
-  const integration = useQuery(integrationQuery(project.id))
+  const stream = useProjectStream(project.id)
+  const integration = useQuery(integrationQuery(project.id, stream === 'live'))
   const gateway = config.data?.gatewayUrl ?? integration.data?.gatewayUrl
   const appKey = project.appKey
   const queryClient = useQueryClient()
@@ -50,8 +54,8 @@ export function IntegrationTab({ project }: { project: Project }) {
   return (
     <div className="grid gap-5 lg:grid-cols-5">
       <div className="min-w-0 space-y-5 lg:col-span-3">
-        <KeyCard project={project} gateway={gateway} sdkUrl={integration.data?.sdkUrl} />
-        <SnippetCard gateway={gateway} appKey={appKey} origins={project.allowedOrigins} />
+        <KeyCard project={project} gateway={gateway} sdkUrl={integration.data?.sdkUrl} config={config.data} />
+        <SnippetCard gateway={gateway} appKey={appKey} origins={project.allowedOrigins} config={config.data} />
         <OriginsCard project={project} />
       </div>
       <div className="min-w-0 space-y-5 max-lg:order-first lg:col-span-2">
@@ -80,8 +84,19 @@ function Field({ label, value, mono = true }: { label: string; value?: string; m
   )
 }
 
-function KeyCard({ project, gateway, sdkUrl }: { project: Project; gateway?: string; sdkUrl?: string }) {
+function KeyCard({
+  project,
+  gateway,
+  sdkUrl,
+  config,
+}: {
+  project: Project
+  gateway?: string
+  sdkUrl?: string
+  config?: GatewayConfig
+}) {
   const queryClient = useQueryClient()
+  const manage = useCan('project.manage')
   const rotate = useMutation({
     mutationFn: () => api.rotateAppKey(project.id),
     onSuccess: (updated) => {
@@ -103,7 +118,7 @@ function KeyCard({ project, gateway, sdkUrl }: { project: Project; gateway?: str
         <Field label="网关地址" value={gateway} />
         <div className="space-y-1.5">
           <Field label="接入 Key（AppKey）" value={project.appKey} />
-          <div className="flex justify-end">
+          <div className={cn('flex justify-end', !manage && 'hidden')}>
             <ConfirmDialog
               trigger={<Button variant="ghost" size="xs" className="text-muted-foreground" />}
               title="轮换接入 Key？"
@@ -122,13 +137,29 @@ function KeyCard({ project, gateway, sdkUrl }: { project: Project; gateway?: str
             </ConfirmDialog>
           </div>
         </div>
-        {sdkUrl && <Field label="SDK 地址" value={sdkUrl} />}
+        {sdkUrl && <Field label="SDK 地址（最新版）" value={sdkUrl} />}
+        {gateway && config?.sdkVersion && (
+          <Field label={`SDK 地址（固定版本 ${config.sdkVersion}）`} value={pinnedSdkUrl(gateway, config.sdkVersion)} />
+        )}
       </CardContent>
     </Card>
   )
 }
 
-function SnippetCard({ gateway, appKey, origins }: { gateway?: string; appKey: string; origins: string[] }) {
+function SnippetCard({
+  gateway,
+  appKey,
+  origins,
+  config,
+}: {
+  gateway?: string
+  appKey: string
+  origins: string[]
+  config?: GatewayConfig
+}) {
+  const [variant, setVariant] = useState<'latest' | 'pinned'>('latest')
+  const pinnable = !!(config?.sdkVersion && config.sdkIntegrity)
+  const pinned = pinnable && variant === 'pinned'
   return (
     <Card>
       <CardHeader>
@@ -143,11 +174,34 @@ function SnippetCard({ gateway, appKey, origins }: { gateway?: string; appKey: s
               <TabsTrigger value="ios">iOS（Swift）</TabsTrigger>
               <TabsTrigger value="android">Android（Kotlin）</TabsTrigger>
             </TabsList>
-            <TabsContent value="h5" className="space-y-2">
+            <TabsContent value="h5" className="space-y-3">
+              {pinnable && (
+                <div className="space-y-2">
+                  <ToggleGroup
+                    value={[variant]}
+                    onValueChange={(v) => v[0] && setVariant(v[0] as 'latest' | 'pinned')}
+                    aria-label="SDK 版本"
+                  >
+                    <ToggleGroupItem value="latest">最新版</ToggleGroupItem>
+                    <ToggleGroupItem value="pinned">固定版本 {config?.sdkVersion}（SRI）</ToggleGroupItem>
+                  </ToggleGroup>
+                  <p className="text-xs text-muted-foreground">
+                    {pinned
+                      ? '加载固定版本，浏览器用 integrity 校验文件内容，适合对安全要求高、页面有 CSP 的场景。网关升级后需要手动更新版本号和 integrity。'
+                      : '始终加载网关上的最新 SDK，网关升级后自动生效，无需改动页面。'}
+                  </p>
+                </div>
+              )}
               <p className="text-sm text-muted-foreground">
                 在页面 <code className="font-mono text-xs">&lt;head&gt;</code> 里尽早加入：
               </p>
-              <CodeBlock code={h5Snippet(gateway, appKey)} />
+              <CodeBlock
+                code={
+                  pinned && config?.sdkVersion && config.sdkIntegrity
+                    ? h5PinnedSnippet(gateway, appKey, config.sdkVersion, config.sdkIntegrity)
+                    : h5Snippet(gateway, appKey)
+                }
+              />
             </TabsContent>
             <TabsContent value="ios" className="space-y-2">
               <p className="text-sm text-muted-foreground">
@@ -173,6 +227,7 @@ function SnippetCard({ gateway, appKey, origins }: { gateway?: string; appKey: s
 
 function OriginsCard({ project }: { project: Project }) {
   const queryClient = useQueryClient()
+  const manage = useCan('project.manage')
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -193,7 +248,7 @@ function OriginsCard({ project }: { project: Project }) {
       <CardHeader>
         <CardTitle>允许的域名</CardTitle>
         <CardDescription>配置后，只有这些来源（Origin）的页面能用接入 Key 上线。留空表示不限制。</CardDescription>
-        {!editing && (
+        {!editing && manage && (
           <CardAction>
             <Button
               variant="outline"
