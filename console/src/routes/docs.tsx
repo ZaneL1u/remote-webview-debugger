@@ -563,6 +563,10 @@ function H5Section({ ctx }: { ctx: DocCtx }) {
           [<C key="6">deviceToken</C>, '网关签发的设备令牌。localStorage 按域名隔离，所以 App 要保存并在每个页面传回（见下文）'],
           [<C key="7">nativeApproval</C>, '为 true 时 SDK 不画审批 / 确认对话框，改由 App 读 status().pending 弹原生窗口'],
           [
+            <C key="9">lockScreen</C>,
+            'AI 操作时是否锁定页面（默认 true）。用户也可以在悬浮窗里自己开关；悬浮窗里还能开启「自动允许 AI 接入」，开启前会弹窗说明并选择权限',
+          ],
+          [
             <C key="8">eruda</C>,
             '和 eruda 联动，默认关闭。true 或 { dock: true }：在 eruda 里加「Remote Debugger」tab，不再显示悬浮窗；{ load: true }：页面没有 eruda 时自动加载最新版并初始化；另可传 src（eruda 地址）、name（tab 名）。项目「设置 → eruda 联动」可以远程打开，这里的设置逐项优先',
           ],

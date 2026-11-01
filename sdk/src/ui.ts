@@ -33,8 +33,20 @@ export const BRAND = 'Remote Debugger'
 
 export interface UiOptions {
   helpButton: boolean
+  /** Lock the page while the agent operates, unless the user turned it off. */
+  lockScreen: boolean
   onHelp(on: boolean): void
   onControl(action: 'takeover' | 'handback' | 'end'): void
+  /** The user changed a setting in our window (auto-approve, lock). */
+  onSettings(): void
+}
+
+export type AutoLevel = 'observe' | 'interact' | 'advanced'
+
+export const LEVEL_TEXT: { [level in AutoLevel]: string } = {
+  observe: '仅查看',
+  interact: '查看并操作',
+  advanced: '高级（可执行脚本、读取存储）',
 }
 
 export interface DialogSpec {
@@ -46,7 +58,8 @@ export interface DialogSpec {
   choice?: string
   okText: string
   cancelText: string
-  expiresAt: number
+  /** Auto-deny deadline shown as a countdown; none for a plain question. */
+  expiresAt?: number
   /** ok: allowed (with the chosen value), or denied. */
   onDecide(ok: boolean, choice?: string): void
 }
@@ -58,6 +71,8 @@ export interface DialogHandle {
 const POS_KEY = 'rwd:pill'
 const CURSOR_KEY = 'rwd:cursor'
 const TASK_KEY = 'rwd:task-min'
+const AUTO_KEY = 'rwd:auto'
+const LOCK_KEY = 'rwd:lock'
 const EDGE = 8
 // A tap that started before the dialog appeared must not answer it.
 const ARM_MS = 400
@@ -71,6 +86,8 @@ const ARROW = `<svg class="arrow" viewBox="0 0 26 26" aria-hidden="true">
 <path d="M3.2 1.6 L23.4 9.4 Q24.8 10 23.4 10.7 L14.6 14.6 L10.7 23.4 Q10 24.8 9.4 23.4 L1.6 3.2 Q1.1 1.1 3.2 1.6 Z"
  fill="#0b0d12" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
 </svg>`
+
+const COPY_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="8.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 10.5V4a1.5 1.5 0 0 1 1.5-1.5h6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`
 
 const CHECK = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8.4 6.8 11 12 5.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 
@@ -122,6 +139,40 @@ const CSS = `
 .win .row { display: flex; gap: 8px; margin-top: 14px; }
 .win .row .btn { flex: 1; text-align: center; }
 .code { font: 500 12px/16px ${MONO}; letter-spacing: .5px; color: rgba(255, 255, 255, .7); }
+.pill { border-radius: 16px; padding: 7px 12px 7px 9px; gap: 9px; }
+.pill .lines { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pill .brand { font-size: 12px; line-height: 16px; cursor: pointer; }
+.pill .copy, .pill .logo { cursor: pointer; }
+.pill .copy {
+  display: inline-flex; align-items: center; gap: 5px; margin: 0 -4px; padding: 1px 4px; border-radius: 6px;
+  font: 600 12px/16px ${MONO}; letter-spacing: .6px; color: rgba(255, 255, 255, .78); transition: background .15s ease, color .15s ease;
+}
+.pill .copy:active { background: rgba(255, 255, 255, .14); }
+.pill .copy svg { width: 12px; height: 12px; opacity: .7; }
+.pill .copy.done { color: #4ade80; }
+.win .opts { margin-top: 14px; border-radius: 12px; background: rgba(255, 255, 255, .05); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
+.win .opt { display: flex; align-items: center; gap: 12px; padding: 10px 12px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.win .opt + .opt { border-top: 1px solid rgba(255, 255, 255, .08); }
+.win .opt .t { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; }
+.win .opt small { display: block; margin-top: 2px; font-size: 11px; line-height: 15px; font-weight: 400; color: rgba(255, 255, 255, .5); }
+.sw { position: relative; flex: none; width: 38px; height: 22px; border-radius: 999px; background: rgba(255, 255, 255, .18); transition: background .2s ease; }
+.sw::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .22s cubic-bezier(.2, .9, .2, 1);
+}
+.sw.on { background: ${ACCENT}; }
+.sw.on::after { transform: translateX(16px); }
+.toast {
+  position: fixed; z-index: 4; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 84px);
+  max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 999px; font: 600 13px/18px ${FONT};
+  pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rwd-toast 3.2s cubic-bezier(.2, .9, .2, 1) both;
+}
+@keyframes rwd-toast {
+  0% { opacity: 0; transform: translate(-50%, 12px) scale(.96); }
+  8%, 88% { opacity: 1; transform: translate(-50%, 0); }
+  100% { opacity: 0; transform: translate(-50%, 6px); }
+}
 
 .dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #6b7280; }
 .online .dot { background: #22c55e; }
@@ -217,7 +268,7 @@ const CSS = `
   display: none; background: transparent; pointer-events: auto; touch-action: none;
 }
 .glow { position: fixed; z-index: 2; pointer-events: none; display: none; top: 0; right: 0; bottom: 0; left: 0; }
-.agent .overlay { display: block; }
+.agent.locked .overlay { display: block; }
 /* Only while the agent operates: a strong, wide breathing halo, so the user
    sees at a glance that the AI is driving and their input is paused. */
 .agent .glow {
@@ -368,6 +419,7 @@ export class Ui {
   private taskKey = ''
   private taskPct = 0
   private dragged = false
+  private onClickBound = (e: Event) => this.onClick(e)
   private dialogs: HTMLElement[] = []
 
   constructor(private opts: UiOptions) {
@@ -426,6 +478,27 @@ export class Ui {
     }
     for (const d of this.dialogs) if (path.indexOf(d) >= 0) return true
     return false
+  }
+
+  /** The level the user lets agents attach with automatically, or null (ask every time). */
+  autoLevel(): AutoLevel | null {
+    const v = read('localStorage', AUTO_KEY)
+    return v === 'observe' || v === 'interact' || v === 'advanced' ? v : null
+  }
+
+  /** Whether the page locks while the agent operates. */
+  lockScreen(): boolean {
+    const v = read('localStorage', LOCK_KEY)
+    return v === null ? this.opts.lockScreen : v === '1'
+  }
+
+  /** A short note above the bottom bar. */
+  toast(text: string) {
+    const t = document.createElement('div')
+    t.className = 'toast glass'
+    t.textContent = text
+    this.frame.appendChild(t)
+    setTimeout(() => t.remove(), 3300)
   }
 
   setHelpButton(on: boolean) {
@@ -505,11 +578,13 @@ export class Ui {
     }
     const paint = () => {
       for (const b of choiceButtons) b.className = b.getAttribute('data-choice') === choice ? 'choice on' : 'choice'
+      if (spec.expiresAt === undefined) return
       const left = Math.max(0, Math.ceil((spec.expiresAt - Date.now()) / 1000))
       count.textContent = `${left} 秒后自动拒绝`
     }
     paint()
     const ticker = setInterval(paint, 1000)
+    if (spec.expiresAt === undefined) count.remove()
     const arm = setTimeout(() => {
       for (const b of buttons) b.disabled = false
     }, ARM_MS)
@@ -658,7 +733,7 @@ export class Ui {
   }
 
   private render() {
-    this.frame.className = `${this.control} ${this.link}`
+    this.frame.className = `${this.control} ${this.link}${this.lockScreen() ? ' locked' : ''}`
     const make = (tag: string, cls: string, text: string, parent: HTMLElement, action?: string) => {
       const el = document.createElement(tag)
       if (cls) el.className = cls
@@ -666,6 +741,9 @@ export class Ui {
       if (action) {
         el.setAttribute('data-action', action)
         ;(el as HTMLButtonElement).type = 'button'
+        // A listener on the element itself: touch target adjustment (Android)
+        // and iOS click synthesis only treat such elements as tap targets.
+        el.addEventListener('click', this.onClickBound)
       }
       parent.appendChild(el)
       return el
@@ -682,11 +760,19 @@ export class Ui {
       pill.classList.contains('snap') ? ' snap' : ''
     }`
     clear(pill)
-    const logo = make('span', 'logo', '', pill)
+    // Each part is its own tap target: browsers snap touches to the nearest
+    // clickable element, and a tap on the name must not land on the code.
+    const logo = make('span', 'logo', '', pill, 'toggle')
     make('span', 'dot', '', logo)
-    make('span', 'brand', BRAND, pill)
-    make('span', 'code', this.code || (this.link === 'online' ? '' : '连接中…'), pill)
-    if (this.help) make('span', 'code', '· 求助中', pill)
+    const lines = make('span', 'lines', '', pill)
+    make('span', 'brand', BRAND, lines, 'toggle')
+    if (this.code) {
+      // Tap the code to copy it; anywhere else on the pill opens the card.
+      const copy = make('span', 'copy', this.help ? `${this.code} · 求助中` : this.code, lines, 'copy')
+      copy.insertAdjacentHTML('beforeend', COPY_ICON)
+    } else {
+      make('span', 'code', this.link === 'online' ? '' : '连接中…', lines)
+    }
     pill.setAttribute('aria-label', pill.textContent || '')
 
     const win = this.win
@@ -703,7 +789,17 @@ export class Ui {
     const codebox = make('div', 'codebox', '', win)
     make('span', 'big', this.code || '—', codebox)
     if (this.code) make('button', 'btn ghost', '复制', codebox, 'copy')
-    make('div', 'note', this.help ? '已发出求助，开发同学会通过设备码找到你。' : '把设备码发给开发同学：AI 接入前会先征得你的同意，接入后你随时可以接管或结束。', win)
+    make(
+      'div',
+      'note',
+      this.help
+        ? '已发出求助，开发同学会通过设备码找到你。'
+        : this.autoLevel()
+          ? '已开启自动允许：AI 接入时不再询问，你随时可以接管或结束。'
+          : '把设备码发给开发同学：AI 接入前会先征得你的同意，接入后你随时可以接管或结束。',
+      win
+    )
+    this.renderOptions(make, win)
     const row = make('div', 'row', '', win)
     if (this.opts.helpButton) make('button', this.help ? 'btn ghost' : 'btn accent', this.help ? '取消求助' : '求助', row, 'help')
     make('button', 'btn ghost', '收起', row, 'toggle')
@@ -737,6 +833,25 @@ export class Ui {
     this.renderTask(make, clear)
     this.renderPanel(make, clear)
     this.place()
+  }
+
+  private renderOptions(
+    make: (tag: string, cls: string, text: string, parent: HTMLElement, action?: string) => HTMLElement,
+    parent: HTMLElement
+  ) {
+    const auto = this.autoLevel()
+    const lock = this.lockScreen()
+    const opts = make('div', 'opts', '', parent)
+    const row = (action: string, title: string, note: string, on: boolean) => {
+      const el = make('div', 'opt', '', opts, action)
+      el.setAttribute('role', 'switch')
+      el.setAttribute('aria-checked', on ? 'true' : 'false')
+      const t = make('span', 't', title, el)
+      make('small', '', note, t)
+      make('span', on ? 'sw on' : 'sw', '', el)
+    }
+    row('auto', '自动允许 AI 接入', auto ? `不再询问，以「${LEVEL_TEXT[auto]}」接入` : '每次 AI 请求接入都先问你', !!auto)
+    row('lock', 'AI 操作时锁定屏幕', lock ? 'AI 操作时你的点击和滑动会被拦住' : 'AI 操作时你仍可以点和滑，注意别和 AI 抢操作', lock)
   }
 
   private renderTask(
@@ -844,6 +959,14 @@ export class Ui {
     const action = button.getAttribute('data-action')
     if (action === 'help') {
       this.opts.onHelp(!this.help)
+    } else if (action === 'auto') {
+      this.toggleAuto()
+    } else if (action === 'lock') {
+      const on = !this.lockScreen()
+      write('localStorage', LOCK_KEY, on ? '1' : '0')
+      this.toast(on ? 'AI 操作时会锁定屏幕' : 'AI 操作时不再锁定屏幕')
+      this.opts.onSettings()
+      this.render()
     } else if (action === 'toggle') {
       this.winOpen = !this.winOpen
       this.render()
@@ -853,11 +976,44 @@ export class Ui {
       this.render()
     } else if (action === 'copy') {
       copyText(this.code)
-      button.textContent = '已复制'
-      setTimeout(() => (button.textContent = '复制'), 1500)
+      if (button.classList.contains('copy')) {
+        button.classList.add('done')
+        button.textContent = '已复制'
+        setTimeout(() => this.render(), 1200)
+      } else {
+        button.textContent = '已复制'
+        setTimeout(() => (button.textContent = '复制'), 1500)
+      }
     } else if (action === 'takeover' || action === 'handback' || action === 'end') {
       this.opts.onControl(action)
     }
+  }
+
+  /** Turning auto-approve on is a decision: say what it means and pick the level. */
+  private toggleAuto() {
+    if (this.autoLevel()) {
+      write('localStorage', AUTO_KEY, null)
+      this.toast('已关闭自动允许，AI 接入前会先问你')
+      this.opts.onSettings()
+      this.render()
+      return
+    }
+    this.dialog({
+      title: '开启自动允许接入？',
+      text: '开启后，AI 请求接入这台设备时不再弹窗询问，直接按下面选的权限接入。每次自动接入都会在屏幕上提示，你随时可以接管或结束，也可以在这里关掉。',
+      choices: (['observe', 'interact'] as AutoLevel[]).map(value => ({ value, label: LEVEL_TEXT[value] })),
+      choice: 'interact',
+      okText: '开启',
+      cancelText: '取消',
+      onDecide: (ok, choice) => {
+        if (!ok) return
+        const level = choice === 'observe' ? 'observe' : 'interact'
+        write('localStorage', AUTO_KEY, level)
+        this.toast(`已开启自动允许接入 · ${LEVEL_TEXT[level]}`)
+        this.opts.onSettings()
+        this.render()
+      },
+    })
   }
 
   private savedPosition(): { side: 'left' | 'right'; top: number } {

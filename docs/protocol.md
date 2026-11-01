@@ -258,6 +258,7 @@ RemoteWebviewDebugger.run(gatewayUrl, appKey, {
   helpButton: false,   // 用 App 自己的求助入口时关闭
   nativeKey,           // App 随机生成的密钥，只在注入脚本里出现
   eruda,               // 可选：true | { dock, load, src, name }，和 eruda 联动（默认关闭）
+  lockScreen,          // 可选：AI 操作时是否锁定页面，默认 true；用户可在悬浮窗里改（以及开启「自动允许 AI 接入」）
 })
 ```
 

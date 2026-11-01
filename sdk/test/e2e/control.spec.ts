@@ -95,7 +95,7 @@ test('help button sends help and shows 求助中', async ({ page, gw }) => {
   const help = page.locator('#__rwd [data-action=help]')
   await expect(help).toHaveText('求助')
   // The pill expands into a card that holds the help button.
-  await page.locator('#__rwd .pill').tap()
+  await page.locator('#__rwd .pill .brand').tap()
   await expect(page.locator('#__rwd .win')).toHaveClass(/\bopen\b/)
   await help.tap()
   await gw.waitFor(() => gw.messages('help', pageId).length, 5000, 'help')

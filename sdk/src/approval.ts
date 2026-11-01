@@ -109,6 +109,16 @@ export class Approvals {
       },
     }
     this.attach = open
+    // The user turned on auto-approve in our window: answer at once, and say so.
+    const auto = this.opts.ui.autoLevel()
+    if (auto) {
+      const rank = (l: Level) => ['observe', 'interact', 'advanced'].indexOf(l)
+      const allowed = levels.filter(l => rank(l) <= rank(auto))
+      const level = allowed.length ? allowed[allowed.length - 1] : levels[0]
+      open.finish(level)
+      this.opts.ui.toast(`已自动允许「${info.agent.name}」接入 · ${LEVEL_LABELS[level]}`)
+      return
+    }
     if (!this.opts.native) {
       open.dialog = this.opts.ui.dialog({
         title: 'AI 请求接入',

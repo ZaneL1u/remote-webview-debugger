@@ -76,6 +76,11 @@ export interface RunOptions {
    * can turn it on remotely, these options win field by field.
    */
   eruda?: boolean | ErudaOptions
+  /**
+   * Lock the page while the agent operates (default true). The user can
+   * still change it in the floating window.
+   */
+  lockScreen?: boolean
 }
 
 export type Status = 'idle' | LinkState
@@ -242,7 +247,7 @@ function applyControl(s: Session, state: ControlState, agent?: string) {
   if (state === 'none') s.level = null
   s.control = state
   s.ui.setControl(state, agent)
-  lock().set(state === 'agent')
+  lock().set(state === 'agent' && s.ui.lockScreen())
   write('localStorage', CONTROL_KEY, JSON.stringify({ s: state, at: Date.now() }))
 }
 
@@ -387,6 +392,10 @@ export function run(gatewayUrl: string, appKey: string, opts: RunOptions = {}): 
   const identity = resolveIdentity(opts.deviceId)
   const ui = new Ui({
     helpButton: !!opts.helpButton,
+    lockScreen: opts.lockScreen !== false,
+    onSettings: () => {
+      if (session) lock().set(session.control === 'agent' && session.ui.lockScreen())
+    },
     onHelp: on => setHelp(on),
     onControl: action => {
       if (session) session.transport.send({ t: 'control', action }, true)
