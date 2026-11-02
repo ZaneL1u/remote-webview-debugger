@@ -150,8 +150,8 @@
 | DELETE | `/projects/:id` | — | `{"ok":true}` |
 | POST | `/projects/:id/rotate-app-key` | — | `Project` |
 | GET | `/projects/:id/integration` | — | `Integration` |
-| GET | `/projects/:id/keys` | — | `{"keys":[ApiKey]}` |
-| POST | `/projects/:id/keys` | `{"name"}` | `ApiKey & {"key":"rwd_sk_live_…"}`（明文只在这里返回一次） |
+| GET | `/keys` | — | `{"keys":[ApiKey]}`（Key 属于整个网关；旧路径 `/projects/:id/keys` 仍可用，效果相同） |
+| POST | `/keys` | `{"name"}` | `ApiKey & {"key":"rwd_sk_live_…"}`（明文只在这里返回一次） |
 | DELETE | `/keys/:id` | — | `{"ok":true}`（吊销，用该 Key 的 MCP 会话立即失效） |
 | GET | `/projects/:id/devices` | `?status=online|waiting|all` | `{"devices":[Device]}`，求助中优先，其次在线，再按最近在线时间。`waiting` 指求助中（`help=true`）的设备 |
 | GET | `/devices/:id` | — | `DeviceDetail` |
@@ -205,7 +205,7 @@ type DeviceDetail = Device & { pages: Page[]; timeline: TimelineEvent[] /* 最�
 
 ## 5. MCP 工具（`/v1/mcp`）
 
-每个 MCP 会话绑定一个 API Key，只能看到该 Key 所属项目的设备。每个工具的返回末尾附带会话变化（自上次调用以来的时间线增量），格式：
+每个 MCP 会话绑定一个 API Key，能看到网关上的所有设备。设备按 SDK 的 deviceId 区分、不分项目：同一台手机打开不同项目（不同接入 Key）的页面，仍是同一台设备、同一个设备码，页面列表里会同时出现这些页面。接入时的审批和级别上限取设备上各页面所属项目里最严的那个。每个工具的返回末尾附带会话变化（自上次调用以来的时间线增量），格式：
 
 ```
 [会话变化]
@@ -383,7 +383,7 @@ type Member = { id: string; email: string; name: string; role: 'owner'|'admin'|'
 
 ### 10.2 API Key
 
-`POST /projects/:id/keys` 请求 `{"name","maxLevel"?: Level /* 默认 interact */,"expiresInDays"?: number /* 默认 90，0 = 永不过期 */,"ipAllowlist"?: string[] /* CIDR，空 = 不限 */}`。`ApiKey` 增加 `maxLevel`、`expiresAt: number|null`、`ipAllowlist: string[]`。过期或来源 IP 不在白名单时，MCP 返回 401。
+`POST /keys` 请求 `{"name","maxLevel"?: Level /* 默认 interact */,"expiresInDays"?: number /* 默认 90，0 = 永不过期 */,"ipAllowlist"?: string[] /* CIDR，空 = 不限 */}`。`ApiKey` 增加 `maxLevel`、`expiresAt: number|null`、`ipAllowlist: string[]`。过期或来源 IP 不在白名单时，MCP 返回 401。
 
 ### 10.3 设备
 

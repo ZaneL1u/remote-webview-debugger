@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,10 +23,44 @@ type Session struct {
 }
 
 // Agent returns (and creates) the agent of an API key.
-func (h *Hub) Agent(keyID, name, projectID, keyHint string, maxLevel store.Level) *Agent {
+func (h *Hub) Agent(keyID, name, keyHint string, maxLevel store.Level) *Agent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.agent(keyID, name, projectID, keyHint, maxLevel)
+	return h.agent(keyID, name, keyHint, maxLevel)
+}
+
+// policyFor merges the policies of the projects whose pages are open on the
+// device, keeping the strictest of each setting: a page from a project that
+// asks the user first makes the whole device ask first.
+func (h *Hub) policyFor(ctx context.Context, projectIDs []string) (store.Policy, error) {
+	var out store.Policy
+	for i, id := range projectIDs {
+		p, err := h.store.Project(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // deleted since; its pages are about to go
+		}
+		if err != nil {
+			return out, err
+		}
+		pol := p.Policy
+		if i == 0 || out.Approval == "" {
+			out = pol
+			continue
+		}
+		if pol.Approval == "prompt" {
+			out.Approval = "prompt"
+		}
+		out.MaxLevel = store.MinLevel(out.MaxLevel, pol.MaxLevel)
+		out.AgentIdleMinutes = min(out.AgentIdleMinutes, pol.AgentIdleMinutes)
+		out.AttachMaxMinutes = min(out.AttachMaxMinutes, pol.AttachMaxMinutes)
+		if pol.MaxAgents > 0 && (out.MaxAgents == 0 || pol.MaxAgents < out.MaxAgents) {
+			out.MaxAgents = pol.MaxAgents
+		}
+	}
+	if out.Approval == "" {
+		out = store.DefaultPolicy() // no known project: the safe default
+	}
+	return out, nil
 }
 
 const (
@@ -59,31 +94,36 @@ func (h *Hub) lookupBlocked(keyID string) bool {
 }
 
 // Connect attaches the agent to a device at the requested level, asking the
-// user on the device first when the project requires it. It replaces any
-// other agent on the device.
+// user on the device first when a project of its open pages requires it. It
+// replaces any other agent on the device.
 func (h *Hub) Connect(ctx context.Context, a *Agent, ref string, follow bool, want store.Level) (DeviceView, []PageView, error) {
 	if h.lookupBlocked(a.KeyID) {
 		return DeviceView{}, nil, fmt.Errorf("设备码尝试次数过多，请 1 分钟后再试")
 	}
-	info, err := h.resolveDevice(ctx, a.ProjectID, ref)
+	info, err := h.resolveDevice(ctx, ref)
 	if err != nil {
 		if lerr := h.lookupFailed(a.KeyID); lerr != nil {
 			return DeviceView{}, nil, lerr
 		}
 		return DeviceView{}, nil, fmt.Errorf("找不到设备 %q（请确认设备码，或用 list_devices 查看在线设备）", ref)
 	}
-	project, err := h.store.Project(ctx, a.ProjectID)
+	h.mu.Lock()
+	projectIDs := []string{info.ProjectID}
+	if d := h.devices[deviceKey(info.DeviceID)]; d != nil {
+		projectIDs = d.projects()
+	}
+	h.mu.Unlock()
+	pol, err := h.policyFor(ctx, projectIDs)
 	if err != nil {
 		return DeviceView{}, nil, err
 	}
-	pol := project.Policy
 	if !want.Valid() {
 		want = store.LevelInteract
 	}
 	level := store.MinLevel(want, a.MaxLevel, pol.MaxLevel)
 
 	h.mu.Lock()
-	d := h.devices[deviceKey(info.ProjectID, info.DeviceID)]
+	d := h.devices[deviceKey(info.DeviceID)]
 	if d == nil || d.connectedPages() == 0 {
 		if d != nil {
 			d.pollConnect = true
@@ -102,7 +142,7 @@ func (h *Hub) Connect(ctx context.Context, a *Agent, ref string, follow bool, wa
 	if pol.MaxAgents > 0 {
 		n := 0
 		for _, other := range h.devices {
-			if other.Info.ProjectID == a.ProjectID && other.agent != nil && other != d {
+			if other.agent != nil && other != d && slices.ContainsFunc(projectIDs, other.hasProject) {
 				n++
 			}
 		}
@@ -138,7 +178,7 @@ func (h *Hub) Connect(ctx context.Context, a *Agent, ref string, follow bool, wa
 		d.Pending = pd
 		focus.conn.push(attachRequestMsg(pd))
 		d.addEvent("", "agent", fmt.Sprintf("AI「%s」请求接入（%s），等待用户确认", a.Name, level))
-		h.record(a.ProjectID, "apikey", a.KeyID, a.Name, "attach.request", d.Info.Code, "ok", map[string]any{"level": level})
+		h.record(d.Info.ProjectID, "apikey", a.KeyID, a.Name, "attach.request", d.Info.Code, "ok", map[string]any{"level": level})
 		h.mu.Unlock()
 
 		var decided *store.Level
@@ -164,7 +204,7 @@ func (h *Hub) Connect(ctx context.Context, a *Agent, ref string, follow bool, wa
 		switch {
 		case result == "timeout" || result == "cancelled":
 			d.addEvent("", "agent", "用户没有响应接入请求")
-			h.record(a.ProjectID, "apikey", a.KeyID, a.Name, "attach.timeout", d.Info.Code, "denied", nil)
+			h.record(d.Info.ProjectID, "apikey", a.KeyID, a.Name, "attach.timeout", d.Info.Code, "denied", nil)
 			h.mu.Unlock()
 			return DeviceView{}, nil, fmt.Errorf("用户 30 秒内没有确认接入请求")
 		case decided == nil:
@@ -178,13 +218,13 @@ func (h *Hub) Connect(ctx context.Context, a *Agent, ref string, follow bool, wa
 				dn.until = time.Now().Add(denyLockout)
 			}
 			d.addEvent("", "agent", fmt.Sprintf("用户拒绝了 AI「%s」的接入请求", a.Name))
-			h.record(a.ProjectID, "apikey", a.KeyID, a.Name, "attach.deny", d.Info.Code, "denied", nil)
+			h.record(d.Info.ProjectID, "apikey", a.KeyID, a.Name, "attach.deny", d.Info.Code, "denied", nil)
 			h.mu.Unlock()
 			return DeviceView{}, nil, fmt.Errorf("用户拒绝了接入请求")
 		}
 		delete(h.denials, dk)
 		level = store.MinLevel(level, *decided)
-		h.record(a.ProjectID, "apikey", a.KeyID, a.Name, "attach.approve", d.Info.Code, "ok", map[string]any{"level": level})
+		h.record(d.Info.ProjectID, "apikey", a.KeyID, a.Name, "attach.approve", d.Info.Code, "ok", map[string]any{"level": level})
 		if d.connectedPages() == 0 {
 			h.mu.Unlock()
 			return DeviceView{}, nil, ErrDeviceGone
@@ -229,7 +269,7 @@ func (h *Hub) Connect(ctx context.Context, a *Agent, ref string, follow bool, wa
 		}
 	})
 	d.addEvent("", "agent", fmt.Sprintf("AI「%s」已接入（%s）", a.Name, level))
-	h.record(a.ProjectID, "apikey", a.KeyID, a.Name, "attach.start", d.Info.Code, "ok", map[string]any{"level": level})
+	h.record(d.Info.ProjectID, "apikey", a.KeyID, a.Name, "attach.start", d.Info.Code, "ok", map[string]any{"level": level})
 	if d.Control == ControlNone {
 		d.Control = "" // force a broadcast in setControl
 		h.setControl(d, ControlObserve, "")
@@ -383,8 +423,8 @@ func (h *Hub) Timeline(a *Agent, limit int) ([]Event, error) {
 
 // WaitDevice waits until a device has a connected page. Polling devices are
 // asked to reconnect right away.
-func (h *Hub) WaitDevice(ctx context.Context, projectID, ref string) (*DeviceView, error) {
-	info, err := h.resolveDevice(ctx, projectID, ref)
+func (h *Hub) WaitDevice(ctx context.Context, ref string) (*DeviceView, error) {
+	info, err := h.resolveDevice(ctx, ref)
 	if err != nil {
 		return nil, fmt.Errorf("找不到设备 %q", ref)
 	}
@@ -476,9 +516,9 @@ func (h *Hub) WaitControl(ctx context.Context, a *Agent) (string, error) {
 // --- console operations ---
 
 // TestDevice runs a snapshot on the device's focused page.
-func (h *Hub) TestDevice(ctx context.Context, projectID, deviceID string) (map[string]any, error) {
+func (h *Hub) TestDevice(ctx context.Context, deviceID string) (map[string]any, error) {
 	h.mu.Lock()
-	d := h.devices[deviceKey(projectID, deviceID)]
+	d := h.devices[deviceKey(deviceID)]
 	var p *Page
 	if d != nil {
 		p = d.focused()
@@ -518,10 +558,10 @@ func (h *Hub) TestDevice(ctx context.Context, projectID, deviceID string) (map[s
 }
 
 // EndDevice detaches the agent and returns the device to idle.
-func (h *Hub) EndDevice(projectID, deviceID string) {
+func (h *Hub) EndDevice(deviceID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	d := h.devices[deviceKey(projectID, deviceID)]
+	d := h.devices[deviceKey(deviceID)]
 	if d == nil {
 		return
 	}

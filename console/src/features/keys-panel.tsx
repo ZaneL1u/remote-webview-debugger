@@ -25,16 +25,16 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { api } from '@/lib/api'
 import { formatDate, relativeTime, untilTime } from '@/lib/format'
 import { useCan } from '@/lib/permissions'
-import { levelMeta, levelRank, levels, parseCidrs, resolvePolicy } from '@/lib/policy'
+import { levelMeta, levels, parseCidrs } from '@/lib/policy'
 import { configQuery, keysQuery } from '@/lib/queries'
 import { hostedMcpCommand, localMcpCommand, mcpJsonConfig } from '@/lib/snippets'
-import type { ApiKey, CreatedApiKey, Level, Project } from '@/lib/types'
+import type { ApiKey, CreatedApiKey, Level } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 const KEY_PLACEHOLDER = 'rwd_sk_live_…'
 
-export function KeysTab({ project }: { project: Project }) {
-  const keys = useQuery(keysQuery(project.id))
+export function KeysPanel() {
+  const keys = useQuery(keysQuery)
   const config = useQuery(configQuery)
   const gateway = config.data?.gatewayUrl
   const manage = useCan('key.manage')
@@ -50,7 +50,7 @@ export function KeysTab({ project }: { project: Project }) {
         <CardHeader className="pb-4">
           <CardTitle>API Key</CardTitle>
           <CardDescription>
-            agent 通过 MCP 接入时使用，只能访问本项目的设备。请妥善保管，泄露后立即吊销。
+            agent 通过 MCP 接入时使用，一把 Key 可以看到网关上的所有设备，不分项目。请妥善保管，泄露后立即吊销。
             {!manage && ' 你的角色只能查看 Key，创建和吊销需要管理员。'}
           </CardDescription>
           {manage && (
@@ -90,7 +90,7 @@ export function KeysTab({ project }: { project: Project }) {
               }
             />
           ) : (
-            <KeyList keys={sorted} projectId={project.id} manage={manage} />
+            <KeyList keys={sorted} manage={manage} />
           )}
         </div>
       </Card>
@@ -98,7 +98,7 @@ export function KeysTab({ project }: { project: Project }) {
       <McpGuideCard gateway={gateway} />
 
       {manage && (
-        <CreateKeyDialog open={createOpen} onOpenChange={setCreateOpen} project={project} gateway={gateway} />
+        <CreateKeyDialog open={createOpen} onOpenChange={setCreateOpen} gateway={gateway} />
       )}
     </div>
   )
@@ -113,7 +113,7 @@ function isExpired(k: ApiKey, now = Date.now()) {
   return !!k.expiresAt && k.expiresAt <= now
 }
 
-function KeyList({ keys, projectId, manage }: { keys: ApiKey[]; projectId: string; manage: boolean }) {
+function KeyList({ keys, manage }: { keys: ApiKey[]; manage: boolean }) {
   return (
     <>
       <div className="hidden md:block">
@@ -151,7 +151,7 @@ function KeyList({ keys, projectId, manage }: { keys: ApiKey[]; projectId: strin
                 </TableCell>
                 {manage && (
                   <TableCell className="pr-5 text-right">
-                    {!k.revokedAt && <RevokeButton k={k} projectId={projectId} />}
+                    {!k.revokedAt && <RevokeButton k={k} />}
                   </TableCell>
                 )}
               </TableRow>
@@ -177,7 +177,7 @@ function KeyList({ keys, projectId, manage }: { keys: ApiKey[]; projectId: strin
                 创建于 {formatDate(k.createdAt)} · {k.lastUsedAt ? `${relativeTime(k.lastUsedAt)}使用` : '从未使用'}
               </p>
             </div>
-            {manage && !k.revokedAt && <RevokeButton k={k} projectId={projectId} />}
+            {manage && !k.revokedAt && <RevokeButton k={k} />}
           </li>
         ))}
       </ul>
@@ -229,12 +229,12 @@ function KeyStatus({ k }: { k: ApiKey }) {
   return <Badge variant="success">有效</Badge>
 }
 
-function RevokeButton({ k, projectId }: { k: ApiKey; projectId: string }) {
+function RevokeButton({ k }: { k: ApiKey }) {
   const queryClient = useQueryClient()
   const revoke = useMutation({
     mutationFn: () => api.revokeKey(k.id),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: keysQuery(projectId).queryKey })
+      void queryClient.invalidateQueries({ queryKey: keysQuery.queryKey })
       toast.success(`已吊销「${k.name}」`)
     },
   })
@@ -293,16 +293,13 @@ const expiryOptions: { days: number; label: string }[] = [
 function CreateKeyDialog({
   open,
   onOpenChange,
-  project,
   gateway,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  project: Project
   gateway?: string
 }) {
   const queryClient = useQueryClient()
-  const projectMax = resolvePolicy(project.policy).maxLevel
   const [name, setName] = useState('')
   const [level, setLevel] = useState<Level>('interact')
   const [expiresInDays, setExpiresInDays] = useState(90)
@@ -311,10 +308,10 @@ function CreateKeyDialog({
   const [created, setCreated] = useState<CreatedApiKey | null>(null)
 
   const create = useMutation({
-    mutationFn: (input: Parameters<typeof api.createKey>[1]) => api.createKey(project.id, input),
+    mutationFn: (input: Parameters<typeof api.createKey>[0]) => api.createKey(input),
     onSuccess: (key) => {
       setCreated(key)
-      void queryClient.invalidateQueries({ queryKey: keysQuery(project.id).queryKey })
+      void queryClient.invalidateQueries({ queryKey: keysQuery.queryKey })
     },
   })
 
@@ -427,11 +424,9 @@ function CreateKeyDialog({
                     </p>
                   </Callout>
                 )}
-                {levelRank(level) > levelRank(projectMax) && (
-                  <p className="text-xs text-muted-foreground">
-                    本项目的最高级别是「{levelMeta[projectMax].label}」，超出的部分不会生效（可在「设置」中调整）。
-                  </p>
-                )}
+                <p className="text-xs text-muted-foreground">
+                  实际级别还受设备上页面所属项目的「最高级别」限制，取其中最严的一个。
+                </p>
               </div>
 
               <div className="space-y-2">
@@ -511,8 +506,8 @@ function McpGuideCard({ gateway }: { gateway?: string }) {
       <CardHeader>
         <CardTitle>在 agent 中使用</CardTitle>
         <CardDescription>
-          把下面的命令里的 <span className="font-mono">{KEY_PLACEHOLDER}</span> 换成你的 API Key。每个 MCP 会话只能看到该 Key
-          所属项目的设备。完整的工具列表、权限级别和审批流程见{' '}
+          把下面的命令里的 <span className="font-mono">{KEY_PLACEHOLDER}</span> 换成你的 API Key。配一个 MCP
+          就能连所有设备：同一台手机打开不同项目的页面，仍是同一个设备码。完整的工具列表、权限级别和审批流程见{' '}
           <Link to="/docs" hash="mcp" className="text-brand hover:underline">
             接入说明
           </Link>

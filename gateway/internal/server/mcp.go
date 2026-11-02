@@ -50,17 +50,13 @@ func (s *Server) verifyKey(ctx context.Context, token string, r *http.Request) (
 	if k.Expired() || !ipAllowed(s.clientIP(r), k.IPAllowlist) {
 		return nil, auth.ErrInvalidToken
 	}
-	p, err := s.store.Project(ctx, k.ProjectID)
-	if err != nil || p.Disabled {
-		return nil, auth.ErrInvalidToken
-	}
 	touchMu.Lock()
 	if time.Since(touched[k.ID]) > time.Minute {
 		touched[k.ID] = time.Now()
 		go s.store.TouchAPIKey(context.Background(), k.ID)
 	}
 	touchMu.Unlock()
-	return &auth.TokenInfo{UserID: k.ID, Extra: map[string]any{"project": k.ProjectID, "name": k.Name,
+	return &auth.TokenInfo{UserID: k.ID, Extra: map[string]any{"name": k.Name,
 		"hint": "…" + k.Prefix[len(k.Prefix)-4:], "level": string(k.MaxLevel)}}, nil
 }
 
@@ -82,8 +78,8 @@ func addTool[In any](s *Server, srv *mcp.Server, name, desc string, readOnly boo
 		if ti == nil {
 			return errResult("unauthorized"), nil, nil
 		}
-		a := s.hub.Agent(ti.UserID, fmt.Sprint(ti.Extra["name"]), fmt.Sprint(ti.Extra["project"]),
-			fmt.Sprint(ti.Extra["hint"]), store.Level(fmt.Sprint(ti.Extra["level"])))
+		a := s.hub.Agent(ti.UserID, fmt.Sprint(ti.Extra["name"]), fmt.Sprint(ti.Extra["hint"]),
+			store.Level(fmt.Sprint(ti.Extra["level"])))
 		o := &out{}
 		err := h(ctx, a, in, o)
 		if err != nil {
@@ -164,7 +160,7 @@ func (s *Server) call(ctx context.Context, a *hub.Agent, page, method string, pa
 	if err != nil {
 		result, detail["error"] = "error", err.Error()
 	}
-	pid := a.ProjectID
+	pid := sess.Device.Info.ProjectID
 	s.recordEvent(store.AuditEvent{ProjectID: &pid, ActorType: "apikey", ActorID: a.KeyID, ActorName: a.Name,
 		Action: "rpc", Target: sess.Device.Info.Code, Result: result, Detail: detail})
 	return raw, sess, err
@@ -395,13 +391,13 @@ func clampSec(v, def, max int) time.Duration {
 // --- tools ---
 
 func (s *Server) addTools(srv *mcp.Server) {
-	addTool(s, srv, "list_devices", "列出项目里的设备。求助中的排在最前，其次是在线设备。", true,
+	addTool(s, srv, "list_devices", "列出设备（一台手机一个设备码，不分项目）。求助中的排在最前，其次是在线设备。", true,
 		func(ctx context.Context, a *hub.Agent, in ListDevicesIn, o *out) error {
 			status := in.Status
 			if status == "" {
 				status = "online"
 			}
-			devices, err := s.hub.Devices(ctx, a.ProjectID, status)
+			devices, err := s.hub.Devices(ctx, "", status)
 			if err != nil {
 				return err
 			}
@@ -425,7 +421,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 			return nil
 		})
 
-	addTool(s, srv, "connect_device", "接入一台在线设备。项目开启审批时，会等待用户在设备上确认（最长约 30 秒）。接入后可以看到它的所有页面，并默认选中前台页面。接入后先用 set_task 告诉用户你要做什么。", false,
+	addTool(s, srv, "connect_device", "接入一台在线设备。设备上打开的页面所属项目开启审批时，会等待用户在设备上确认（最长约 30 秒）。接入后可以看到它的所有页面，并默认选中前台页面。接入后先用 set_task 告诉用户你要做什么。", false,
 		func(ctx context.Context, a *hub.Agent, in DeviceIn, o *out) error {
 			follow := in.Follow == nil || *in.Follow
 			level := store.Level(in.Level)
@@ -487,7 +483,7 @@ func (s *Server) addTools(srv *mcp.Server) {
 		func(ctx context.Context, a *hub.Agent, in WaitDeviceIn, o *out) error {
 			ctx, cancel := context.WithTimeout(ctx, clampSec(in.TimeoutSec, 60, 300))
 			defer cancel()
-			d, err := s.hub.WaitDevice(ctx, a.ProjectID, in.Device)
+			d, err := s.hub.WaitDevice(ctx, in.Device)
 			if err != nil {
 				return err
 			}

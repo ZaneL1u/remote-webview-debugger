@@ -145,9 +145,8 @@ export const api = {
   rotateAppKey: (id: string) => request<Project>(`/projects/${enc(id)}/rotate-app-key`, { method: 'POST' }),
   integration: (id: string) => request<Integration>(`/projects/${enc(id)}/integration`),
 
-  keys: (projectId: string) => request<{ keys: ApiKey[] }>(`/projects/${enc(projectId)}/keys`).then((r) => r.keys),
-  createKey: (projectId: string, input: CreateKeyInput) =>
-    request<CreatedApiKey>(`/projects/${enc(projectId)}/keys`, { method: 'POST', body: input }),
+  keys: () => request<{ keys: ApiKey[] }>('/keys').then((r) => r.keys),
+  createKey: (input: CreateKeyInput) => request<CreatedApiKey>('/keys', { method: 'POST', body: input }),
   revokeKey: (id: string) => request<{ ok: true }>(`/keys/${enc(id)}`, { method: 'DELETE' }),
 
   status: () => request<GatewayStatus>('/status'),

@@ -36,8 +36,7 @@ export const integrationQuery = (projectId: string, live = false) =>
     refetchInterval: live ? false : POLL_MS,
   })
 
-export const keysQuery = (projectId: string) =>
-  queryOptions({ queryKey: ['projects', projectId, 'keys'], queryFn: () => api.keys(projectId) })
+export const keysQuery = queryOptions({ queryKey: ['keys'], queryFn: () => api.keys() })
 
 export const devicesQuery = (projectId: string, status: DeviceStatusFilter, live = false) =>
   queryOptions({

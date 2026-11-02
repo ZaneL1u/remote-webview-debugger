@@ -38,7 +38,7 @@ App WebViews: inject the same at document start from native code — see [`examp
 
 ### 3. Connect your agent
 
-Create an API key in the project, then:
+Create an API key (console → API Key; one key reaches every device, whichever project its pages belong to), then:
 
 ```bash
 claude mcp add --transport http rwd https://rwd.example.com/v1/mcp --header "Authorization: Bearer rwd_sk_live_…"
@@ -48,7 +48,7 @@ claude mcp add --transport http rwd https://rwd.example.com/v1/mcp --header "Aut
 
 ## Features
 
-- **Device-first**: a device (one install) has many pages; the agent follows navigations and new WebViews and sees a cross-page timeline.
+- **Device-first**: a device (one install) has many pages, from any of your projects; one API key / one MCP server reaches every device. The agent follows navigations and new WebViews (also across projects) and sees a cross-page timeline.
 - **Consent and control**: on-device approval with levels (`observe` / `interact` / `advanced`), optional auto-approve, screen lock while operating (can be turned off), take over / hand back / end, sensitive-action confirmation (`data-rwd-confirm`).
 - **Privacy**: password fields, `data-rwd-mask` and configurable selectors / regexes are masked in snapshots, screenshots and logs; audit log without page content.
 - **Ops**: members and roles, API keys with level / expiry / IP allowlist, device tokens, quotas, SSE console, Prometheus metrics, SQLite or Postgres.

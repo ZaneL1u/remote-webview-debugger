@@ -119,16 +119,8 @@ func (s *Store) migrate(ctx context.Context) error {
 			id TEXT PRIMARY KEY, name TEXT NOT NULL, app_key TEXT NOT NULL UNIQUE,
 			allowed_origins TEXT NOT NULL DEFAULT '[]', disabled INTEGER NOT NULL DEFAULT 0,
 			created_at BIGINT NOT NULL, policy TEXT NOT NULL DEFAULT '', invite_url TEXT NOT NULL DEFAULT '')`,
-		`CREATE TABLE IF NOT EXISTS api_keys (
-			id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-			name TEXT NOT NULL, prefix TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, created_at BIGINT NOT NULL,
-			last_used_at BIGINT, revoked_at BIGINT,
-			max_level TEXT NOT NULL DEFAULT 'interact', expires_at BIGINT, ip_allowlist TEXT NOT NULL DEFAULT '[]')`,
-		`CREATE TABLE IF NOT EXISTS devices (
-			project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, device_id TEXT NOT NULL,
-			code TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '',
-			ua TEXT NOT NULL DEFAULT '', app TEXT NOT NULL DEFAULT '', first_seen BIGINT NOT NULL,
-			last_seen BIGINT NOT NULL, token_hash TEXT NOT NULL DEFAULT '', PRIMARY KEY (project_id, device_id))`,
+		`CREATE TABLE IF NOT EXISTS api_keys (` + apiKeysTable + `)`,
+		`CREATE TABLE IF NOT EXISTS devices (` + devicesTable + `)`,
 		`CREATE TABLE IF NOT EXISTS users (
 			id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
 			password_hash TEXT NOT NULL DEFAULT '', role TEXT NOT NULL, disabled INTEGER NOT NULL DEFAULT 0,
@@ -169,7 +161,65 @@ func (s *Store) migrate(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+	return s.migrateGlobal(ctx)
+}
+
+// Devices and API keys belong to the gateway, not to a project: a phone is
+// one device whichever integrated page it opens, and a key reaches every
+// device. devices.project_id is the project of the device's latest page.
+const (
+	apiKeysTable = `id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL, prefix TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, created_at BIGINT NOT NULL,
+			last_used_at BIGINT, revoked_at BIGINT,
+			max_level TEXT NOT NULL DEFAULT 'interact', expires_at BIGINT, ip_allowlist TEXT NOT NULL DEFAULT '[]'`
+	devicesTable = `device_id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '',
+			code TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '',
+			ua TEXT NOT NULL DEFAULT '', app TEXT NOT NULL DEFAULT '', first_seen BIGINT NOT NULL,
+			last_seen BIGINT NOT NULL, token_hash TEXT NOT NULL DEFAULT ''`
+)
+
+// migrateGlobal rebuilds the per-project devices and api_keys tables of
+// older databases (keyed by project, cascading on project deletion). A device
+// seen in several projects keeps its latest row (code included) and its
+// earliest first sighting; its device token is reset, since each project row
+// had issued its own and the page may hold either.
+func (s *Store) migrateGlobal(ctx context.Context) error {
+	const flag = "schema.global_devices"
+	if _, err := s.Setting(ctx, flag, nil); err == nil {
+		return nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmts := []string{
+		`CREATE TABLE devices_v2 (` + devicesTable + `)`,
+		`INSERT INTO devices_v2 (` + deviceCols + `)
+			SELECT d.project_id, d.device_id, d.code, d.user_id, d.platform, d.ua, d.app,
+				(SELECT MIN(x.first_seen) FROM devices x WHERE x.device_id = d.device_id), d.last_seen,
+				CASE WHEN (SELECT COUNT(*) FROM devices x WHERE x.device_id = d.device_id) > 1 THEN '' ELSE d.token_hash END
+			FROM devices d WHERE NOT EXISTS (SELECT 1 FROM devices n WHERE n.device_id = d.device_id
+				AND (n.last_seen > d.last_seen OR (n.last_seen = d.last_seen AND n.code > d.code)))`,
+		`DROP TABLE devices`,
+		`ALTER TABLE devices_v2 RENAME TO devices`,
+		`CREATE TABLE api_keys_v2 (` + apiKeysTable + `)`,
+		`INSERT INTO api_keys_v2 (id, project_id, ` + keyCols[len("id, "):] + `, hash)
+			SELECT id, project_id, ` + keyCols[len("id, "):] + `, hash FROM api_keys`,
+		`DROP TABLE api_keys`,
+		`ALTER TABLE api_keys_v2 RENAME TO api_keys`,
+	}
+	for _, st := range stmts {
+		if _, err := tx.ExecContext(ctx, st); err != nil {
+			return fmt.Errorf("%w: %s", err, st[:min(60, len(st))])
+		}
+	}
+	if _, err := tx.ExecContext(ctx, s.q(`INSERT INTO settings (k, v) VALUES (?, ?)`), flag, "1"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) hasColumn(ctx context.Context, table, col string) (bool, error) {
@@ -487,7 +537,6 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 
 type APIKey struct {
 	ID          string   `json:"id"`
-	ProjectID   string   `json:"projectId"`
 	Name        string   `json:"name"`
 	Prefix      string   `json:"prefix"`
 	CreatedAt   int64    `json:"createdAt"`
@@ -500,13 +549,13 @@ type APIKey struct {
 
 func (k *APIKey) Expired() bool { return k.ExpiresAt != nil && now() > *k.ExpiresAt }
 
-const keyCols = `id, project_id, name, prefix, created_at, last_used_at, revoked_at, max_level, expires_at, ip_allowlist`
+const keyCols = `id, name, prefix, created_at, last_used_at, revoked_at, max_level, expires_at, ip_allowlist`
 
 func scanKey(row interface{ Scan(...any) error }) (*APIKey, error) {
 	var k APIKey
 	var used, revoked, expires sql.NullInt64
 	var level, ips string
-	if err := row.Scan(&k.ID, &k.ProjectID, &k.Name, &k.Prefix, &k.CreatedAt, &used, &revoked, &level, &expires, &ips); err != nil {
+	if err := row.Scan(&k.ID, &k.Name, &k.Prefix, &k.CreatedAt, &used, &revoked, &level, &expires, &ips); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -532,8 +581,8 @@ func scanKey(row interface{ Scan(...any) error }) (*APIKey, error) {
 	return &k, nil
 }
 
-func (s *Store) APIKeys(ctx context.Context, projectID string) ([]*APIKey, error) {
-	rows, err := s.query(ctx, `SELECT `+keyCols+` FROM api_keys WHERE project_id = ? ORDER BY created_at DESC`, projectID)
+func (s *Store) APIKeys(ctx context.Context) ([]*APIKey, error) {
+	rows, err := s.query(ctx, `SELECT `+keyCols+` FROM api_keys ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -558,7 +607,7 @@ type NewKey struct {
 
 // CreateAPIKey stores a new key and returns it with its plaintext, which is
 // never stored and cannot be recovered later.
-func (s *Store) CreateAPIKey(ctx context.Context, pepper, projectID string, nk NewKey) (*APIKey, string, error) {
+func (s *Store) CreateAPIKey(ctx context.Context, pepper string, nk NewKey) (*APIKey, string, error) {
 	plain := ids.APIKey()
 	if !nk.MaxLevel.Valid() {
 		nk.MaxLevel = LevelInteract
@@ -566,10 +615,10 @@ func (s *Store) CreateAPIKey(ctx context.Context, pepper, projectID string, nk N
 	if nk.IPAllowlist == nil {
 		nk.IPAllowlist = []string{}
 	}
-	k := &APIKey{ID: ids.ID(), ProjectID: projectID, Name: nk.Name, Prefix: plain[:16], CreatedAt: now(),
+	k := &APIKey{ID: ids.ID(), Name: nk.Name, Prefix: plain[:16], CreatedAt: now(),
 		MaxLevel: nk.MaxLevel, ExpiresAt: nk.ExpiresAt, IPAllowlist: nk.IPAllowlist}
-	_, err := s.exec(ctx, `INSERT INTO api_keys (id, project_id, name, prefix, hash, created_at, max_level, expires_at, ip_allowlist) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		k.ID, k.ProjectID, k.Name, k.Prefix, ids.HashKey(pepper, plain), k.CreatedAt, string(k.MaxLevel), k.ExpiresAt, mustJSON(k.IPAllowlist))
+	_, err := s.exec(ctx, `INSERT INTO api_keys (id, name, prefix, hash, created_at, max_level, expires_at, ip_allowlist) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		k.ID, k.Name, k.Prefix, ids.HashKey(pepper, plain), k.CreatedAt, string(k.MaxLevel), k.ExpiresAt, mustJSON(k.IPAllowlist))
 	if err != nil {
 		return nil, "", err
 	}
@@ -608,7 +657,7 @@ type AppInfo struct {
 }
 
 type Device struct {
-	ProjectID string   `json:"projectId"`
+	ProjectID string   `json:"projectId"` // project of the latest page
 	DeviceID  string   `json:"id"`
 	Code      string   `json:"code"`
 	UserID    string   `json:"userId"`
@@ -638,22 +687,22 @@ func scanDevice(row interface{ Scan(...any) error }) (*Device, error) {
 	return &d, nil
 }
 
-// UpsertDevice records a sighting of a device and returns it with its
-// permanent device code (assigned on first sight).
+// UpsertDevice records a sighting of a device (from a page of d.ProjectID)
+// and returns it with its permanent device code (assigned on first sight).
 func (s *Store) UpsertDevice(ctx context.Context, d Device) (*Device, error) {
 	app := ""
 	if d.App != nil {
 		app = mustJSON(d.App)
 	}
 	t := now()
-	existing, err := s.Device(ctx, d.ProjectID, d.DeviceID)
+	existing, err := s.Device(ctx, d.DeviceID)
 	if err == nil {
-		_, err = s.exec(ctx, `UPDATE devices SET user_id = ?, platform = ?, ua = ?, app = ?, last_seen = ? WHERE project_id = ? AND device_id = ?`,
-			d.UserID, d.Platform, d.UA, app, t, d.ProjectID, d.DeviceID)
+		_, err = s.exec(ctx, `UPDATE devices SET project_id = ?, user_id = ?, platform = ?, ua = ?, app = ?, last_seen = ? WHERE device_id = ?`,
+			d.ProjectID, d.UserID, d.Platform, d.UA, app, t, d.DeviceID)
 		if err != nil {
 			return nil, err
 		}
-		existing.UserID, existing.Platform, existing.UA, existing.App, existing.LastSeen = d.UserID, d.Platform, d.UA, d.App, t
+		existing.ProjectID, existing.UserID, existing.Platform, existing.UA, existing.App, existing.LastSeen = d.ProjectID, d.UserID, d.Platform, d.UA, d.App, t
 		return existing, nil
 	}
 	if !errors.Is(err, ErrNotFound) {
@@ -674,32 +723,23 @@ func (s *Store) UpsertDevice(ctx context.Context, d Device) (*Device, error) {
 	return nil, err
 }
 
-func (s *Store) SetDeviceToken(ctx context.Context, projectID, deviceID, hash string) error {
-	_, err := s.exec(ctx, `UPDATE devices SET token_hash = ? WHERE project_id = ? AND device_id = ?`, hash, projectID, deviceID)
+func (s *Store) SetDeviceToken(ctx context.Context, deviceID, hash string) error {
+	_, err := s.exec(ctx, `UPDATE devices SET token_hash = ? WHERE device_id = ?`, hash, deviceID)
 	return err
 }
 
-func (s *Store) Device(ctx context.Context, projectID, deviceID string) (*Device, error) {
-	return scanDevice(s.row(ctx, `SELECT `+deviceCols+` FROM devices WHERE project_id = ? AND device_id = ?`, projectID, deviceID))
+func (s *Store) Device(ctx context.Context, deviceID string) (*Device, error) {
+	return scanDevice(s.row(ctx, `SELECT `+deviceCols+` FROM devices WHERE device_id = ?`, deviceID))
 }
 
-func (s *Store) DeviceByCode(ctx context.Context, projectID, code string) (*Device, error) {
-	return scanDevice(s.row(ctx, `SELECT `+deviceCols+` FROM devices WHERE project_id = ? AND code = ?`, projectID, code))
+func (s *Store) DeviceByCode(ctx context.Context, code string) (*Device, error) {
+	return scanDevice(s.row(ctx, `SELECT `+deviceCols+` FROM devices WHERE code = ?`, code))
 }
 
-// DeviceProject finds the project of a device id (UUIDs do not collide in
-// practice; the first match wins).
-func (s *Store) DeviceProject(ctx context.Context, deviceID string) (string, error) {
-	var pid string
-	err := s.row(ctx, `SELECT project_id FROM devices WHERE device_id = ? LIMIT 1`, deviceID).Scan(&pid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return pid, err
-}
-
+// Devices lists the most recently seen devices; projectID ("" for all)
+// keeps those whose latest page came from that project.
 func (s *Store) Devices(ctx context.Context, projectID string, limit int) ([]*Device, error) {
-	rows, err := s.query(ctx, `SELECT `+deviceCols+` FROM devices WHERE project_id = ? ORDER BY last_seen DESC LIMIT ?`, projectID, limit)
+	rows, err := s.query(ctx, `SELECT `+deviceCols+` FROM devices WHERE ? = '' OR project_id = ? ORDER BY last_seen DESC LIMIT ?`, projectID, projectID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -724,9 +764,9 @@ func (s *Store) DeviceStats(ctx context.Context, projectID string) (total int, f
 	return
 }
 
-// DeviceQuery searches devices across projects (console device list).
+// DeviceQuery searches devices (console device list).
 type DeviceQuery struct {
-	ProjectID string // "" for every project
+	ProjectID string // "" for every project; otherwise the project of the latest page
 	Q         string // matched against device id, code, user id and user agent
 	Offset    int
 	Limit     int

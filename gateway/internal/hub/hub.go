@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -59,6 +60,7 @@ type Event struct {
 
 type Page struct {
 	ID          string
+	ProjectID   string // the integration (app key) the page connected with
 	resumeHash  string
 	Label       string
 	URL         string
@@ -74,8 +76,10 @@ type Page struct {
 
 func (p *Page) Connected() bool { return p.conn != nil }
 
+// Device is one phone (one SDK device id). Its pages may come from several
+// projects; Info.ProjectID is the project of the latest one.
 type Device struct {
-	Key  string // projectID/deviceID
+	Key  string // deviceID
 	Info store.Device
 	hub  *Hub
 
@@ -101,15 +105,15 @@ type Device struct {
 }
 
 // Agent is an API key's view of the gateway: which device it is attached to
-// and which page it is looking at. One agent per API key.
+// and which page it is looking at. One agent per API key; a key reaches every
+// device.
 type Agent struct {
-	KeyID     string
-	Name      string
-	ProjectID string
-	KeyHint   string
-	MaxLevel  store.Level
-	Follow    bool
-	Level     store.Level
+	KeyID    string
+	Name     string
+	KeyHint  string
+	MaxLevel store.Level
+	Follow   bool
+	Level    store.Level
 
 	attachTimer *time.Timer
 
@@ -167,7 +171,7 @@ func (h *Hub) record(projectID, actorType, actorID, actorName, action, target, r
 		Action: action, Target: target, Result: result, Detail: detail})
 }
 
-func deviceKey(projectID, deviceID string) string { return projectID + "/" + deviceID }
+func deviceKey(deviceID string) string { return deviceID }
 
 // loop handles the time-based transitions.
 func (h *Hub) loop() {
@@ -201,6 +205,24 @@ func (d *Device) online() bool {
 	}
 	return time.Since(d.polledAt) < pollOnlineFor
 }
+
+// projects lists the projects of the connected pages (the latest project
+// when none is connected), without duplicates.
+func (d *Device) projects() []string {
+	out := []string{}
+	for _, p := range d.pages {
+		if p.Connected() && p.ProjectID != "" && !slices.Contains(out, p.ProjectID) {
+			out = append(out, p.ProjectID)
+		}
+	}
+	if len(out) == 0 && d.Info.ProjectID != "" {
+		out = append(out, d.Info.ProjectID)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (d *Device) hasProject(id string) bool { return slices.Contains(d.projects(), id) }
 
 func (d *Device) connectedPages() int {
 	n := 0
@@ -336,6 +358,7 @@ func pageName(p *Page) string {
 
 type PageView struct {
 	ID          string `json:"id"`
+	ProjectID   string `json:"projectId"`
 	Label       string `json:"label"`
 	URL         string `json:"url"`
 	Title       string `json:"title"`
@@ -361,7 +384,8 @@ func taskMsg(t *Task) map[string]any { return map[string]any{"t": "task", "task"
 type DeviceView struct {
 	ID          string         `json:"id"`
 	Code        string         `json:"code"`
-	ProjectID   string         `json:"projectId"`
+	ProjectID   string         `json:"projectId"` // project of the latest page
+	Projects    []string       `json:"projects"`  // projects of the connected pages
 	UserID      any            `json:"userId"`
 	Platform    string         `json:"platform"`
 	UA          string         `json:"ua"`
@@ -388,12 +412,13 @@ func viewOf(info store.Device, d *Device) DeviceView {
 	v := DeviceView{
 		ID: info.DeviceID, Code: info.Code, ProjectID: info.ProjectID, Platform: info.Platform, UA: info.UA,
 		App: info.App, Control: ControlNone, FirstSeenAt: info.FirstSeen, LastSeenAt: info.LastSeen,
-		System: ParseUA(info.UA, info.Platform),
+		System: ParseUA(info.UA, info.Platform), Projects: []string{info.ProjectID},
 	}
 	if info.UserID != "" {
 		v.UserID = info.UserID
 	}
 	if d != nil {
+		v.Projects = d.projects()
 		v.Online = d.online()
 		if v.Online && !d.onlineSince.IsZero() {
 			v.OnlineSince = d.onlineSince.UnixMilli()
@@ -420,7 +445,7 @@ func pagesOf(d *Device) []PageView {
 	focus := d.focused()
 	out := []PageView{}
 	for _, p := range d.pages {
-		pv := PageView{ID: p.ID, Label: p.Label, URL: p.URL, Title: p.Title, Visibility: p.Visibility,
+		pv := PageView{ID: p.ID, ProjectID: p.ProjectID, Label: p.Label, URL: p.URL, Title: p.Title, Visibility: p.Visibility,
 			Focused: p == focus, Selected: d.agent != nil && d.agent.pageID == p.ID,
 			ConnectedAt: p.ConnectedAt.UnixMilli(), Connected: p.Connected()}
 		if op := d.pages[p.OpenerID]; op != nil {
@@ -438,7 +463,8 @@ func labelNum(l string) int {
 	return n
 }
 
-// Devices lists a project's devices: waiting first, then online, then recent.
+// Devices lists devices ("" projectID for all, otherwise those whose latest
+// page came from it): waiting first, then online, then recent.
 func (h *Hub) Devices(ctx context.Context, projectID, status string) ([]DeviceView, error) {
 	stored, err := h.store.Devices(ctx, projectID, 500)
 	if err != nil {
@@ -447,7 +473,7 @@ func (h *Hub) Devices(ctx context.Context, projectID, status string) ([]DeviceVi
 	h.mu.Lock()
 	out := []DeviceView{}
 	for _, info := range stored {
-		d := h.devices[deviceKey(projectID, info.DeviceID)]
+		d := h.devices[deviceKey(info.DeviceID)]
 		if d != nil {
 			info = &d.Info
 		}
@@ -484,14 +510,14 @@ type DeviceDetail struct {
 	Timeline []Event    `json:"timeline"`
 }
 
-func (h *Hub) Device(ctx context.Context, projectID, deviceID string) (*DeviceDetail, error) {
-	info, err := h.store.Device(ctx, projectID, deviceID)
+func (h *Hub) Device(ctx context.Context, deviceID string) (*DeviceDetail, error) {
+	info, err := h.store.Device(ctx, deviceID)
 	if err != nil {
 		return nil, err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	d := h.devices[deviceKey(projectID, deviceID)]
+	d := h.devices[deviceKey(deviceID)]
 	if d != nil {
 		info = &d.Info
 	}
@@ -512,7 +538,7 @@ func (h *Hub) OnlineCount(projectID string) int {
 	defer h.mu.Unlock()
 	n := 0
 	for _, d := range h.devices {
-		if d.Info.ProjectID == projectID && d.online() {
+		if d.online() && d.hasProject(projectID) {
 			n++
 		}
 	}
@@ -542,7 +568,7 @@ func (h *Hub) Presence(ctx context.Context, info store.Device) (code string, con
 
 // device returns the live device, creating it (h.mu held).
 func (h *Hub) device(info store.Device) *Device {
-	k := deviceKey(info.ProjectID, info.DeviceID)
+	k := deviceKey(info.DeviceID)
 	d := h.devices[k]
 	if d == nil {
 		d = &Device{Key: k, Info: info, hub: h, Control: ControlNone, pages: map[string]*Page{}}
@@ -555,10 +581,10 @@ func (h *Hub) device(info store.Device) *Device {
 
 // --- agents ---
 
-func (h *Hub) agent(keyID, name, projectID, keyHint string, maxLevel store.Level) *Agent {
+func (h *Hub) agent(keyID, name, keyHint string, maxLevel store.Level) *Agent {
 	a := h.agents[keyID]
 	if a == nil {
-		a = &Agent{KeyID: keyID, ProjectID: projectID, Follow: true}
+		a = &Agent{KeyID: keyID, Follow: true}
 		h.agents[keyID] = a
 	}
 	a.Name, a.KeyHint, a.MaxLevel = name, keyHint, maxLevel
@@ -598,13 +624,13 @@ func (h *Hub) detach(a *Agent, reason string) {
 	}
 }
 
-// resolveDevice finds a device of the project by device code or id.
-func (h *Hub) resolveDevice(ctx context.Context, projectID, ref string) (*store.Device, error) {
+// resolveDevice finds a device by device code or id.
+func (h *Hub) resolveDevice(ctx context.Context, ref string) (*store.Device, error) {
 	ref = strings.TrimSpace(ref)
-	if info, err := h.store.Device(ctx, projectID, ref); err == nil {
+	if info, err := h.store.Device(ctx, ref); err == nil {
 		return info, nil
 	}
-	return h.store.DeviceByCode(ctx, projectID, normalizeCode(ref))
+	return h.store.DeviceByCode(ctx, normalizeCode(ref))
 }
 
 func normalizeCode(s string) string {
@@ -644,7 +670,7 @@ func (h *Hub) DeviceList(ctx context.Context, q DeviceListQuery) ([]DeviceView, 
 		h.mu.Lock()
 		out := make([]DeviceView, 0, len(stored))
 		for _, info := range stored {
-			d := h.devices[deviceKey(info.ProjectID, info.DeviceID)]
+			d := h.devices[deviceKey(info.DeviceID)]
 			if d != nil {
 				info = &d.Info
 			}
@@ -661,14 +687,18 @@ func (h *Hub) DeviceList(ctx context.Context, q DeviceListQuery) ([]DeviceView, 
 	h.mu.Lock()
 	all := []DeviceView{}
 	for _, d := range h.devices {
-		if (q.ProjectID != "" && d.Info.ProjectID != q.ProjectID) || !d.online() {
+		if (q.ProjectID != "" && !d.hasProject(q.ProjectID)) || !d.online() {
 			continue
 		}
 		v := viewOf(d.Info, d)
 		v.ProjectName = q.Names[v.ProjectID]
 		if term != "" {
 			user, _ := v.UserID.(string)
-			hay := strings.ToLower(strings.Join([]string{v.ID, user, v.UA, v.System.Label, v.ProjectName}, "\n"))
+			fields := []string{v.ID, user, v.UA, v.System.Label}
+			for _, pid := range v.Projects {
+				fields = append(fields, q.Names[pid])
+			}
+			hay := strings.ToLower(strings.Join(fields, "\n"))
 			if !strings.Contains(hay, term) && !strings.Contains(strings.ToLower(strings.ReplaceAll(v.Code, "-", "")), compact) {
 				continue
 			}

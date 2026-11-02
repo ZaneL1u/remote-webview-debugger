@@ -154,7 +154,8 @@ function PendingCallout({ pending }: { pending: PendingApproval }) {
 function DeviceHeader({ device: d, stream }: { device: DeviceDetail; stream: StreamStatus }) {
   const queryClient = useQueryClient()
   const projects = useQuery(projectsQuery)
-  const projectName = projects.data?.find((p) => p.id === d.projectId)?.name
+  const projectIds = d.projects?.length ? d.projects : [d.projectId]
+  const projectName = (id: string) => projects.data?.find((p) => p.id === id)?.name ?? id
   const [testOpen, setTestOpen] = useState(false)
   const test = useMutation({ mutationFn: () => api.testDevice(d.id), meta: { silent: true } })
   const end = useMutation({
@@ -239,10 +240,12 @@ function DeviceHeader({ device: d, stream }: { device: DeviceDetail; stream: Str
             <Meta label="App" value={d.app ? `${d.app.name} ${d.app.version}` : 'H5 页面'} />
             <div className="min-w-0">
               <dt className="text-xs text-muted-foreground">项目</dt>
-              <dd className="mt-0.5 truncate">
-                <Link to="/projects/$projectId" params={{ projectId: d.projectId }} className="hover:text-brand hover:underline">
-                  {projectName ?? d.projectId}
-                </Link>
+              <dd className="mt-0.5 flex flex-wrap gap-x-2">
+                {projectIds.map((id) => (
+                  <Link key={id} to="/projects/$projectId" params={{ projectId: id }} className="truncate hover:text-brand hover:underline">
+                    {projectName(id)}
+                  </Link>
+                ))}
               </dd>
             </div>
             <Meta

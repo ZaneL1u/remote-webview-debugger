@@ -227,8 +227,9 @@ async function run(vp) {
   await page.getByRole('alertdialog').getByRole('button', { name: '删除' }).click()
   await visible(page.getByText('邀请已删除')).waitFor()
 
-  // 7. API keys
-  await page.getByRole('tab', { name: 'API Key' }).click()
+  // 7. API keys (gateway-wide, their own page)
+  const projectUrl = page.url()
+  await page.goto(`${base}/keys`)
   await page.getByText('客服机器人').filter({ visible: true }).first().waitFor()
   await shot(page, `${n}-13-keys`)
   await visible(page.getByText('已过期')).waitFor()
@@ -260,6 +261,7 @@ async function run(vp) {
   await shot(page, `${n}-15-revoke-confirm`, { fullPage: false })
   await page.getByRole('alertdialog').getByRole('button', { name: '吊销' }).click()
   await page.getByText(/已吊销「/).filter({ visible: true }).first().waitFor()
+  await page.goto(projectUrl)
 
   // 8. settings
   await page.getByRole('tab', { name: '设置' }).click()
@@ -437,7 +439,7 @@ async function acceptInvite(vp, inviteUrl, n) {
   await page.getByText('你的角色只能查看接入策略').waitFor()
   if (await page.getByText('删除项目').count()) throw new Error('member should not see 删除项目')
   await shot(page, `${n}-24-member-settings`)
-  await page.getByRole('tab', { name: 'API Key' }).click()
+  await page.goto(`${base}/keys`)
   await page.getByText(/你的角色只能查看 Key/).waitFor()
   if (await page.getByRole('button', { name: '创建 Key' }).count()) throw new Error('member should not see 创建 Key')
 
@@ -679,9 +681,10 @@ async function runDark(vp) {
   await page.getByTestId('qr-code').waitFor()
   await shot(page, `${vp.name}-dark-invite-qr`, { fullPage: false })
   await page.getByRole('button', { name: '完成' }).click()
-  await page.getByRole('tab', { name: 'API Key' }).click()
+  await page.goto(`${base}/keys`)
   await visible(page.getByText('已过期')).waitFor()
   await shot(page, `${vp.name}-dark-keys`)
+  await page.goBack()
   await page.getByRole('tab', { name: '审计' }).click()
   await page.getByRole('list', { name: '审计记录' }).getByRole('button').first().click()
   await page.getByText('记录 ID').waitFor()

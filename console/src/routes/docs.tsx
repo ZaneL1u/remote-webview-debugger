@@ -452,7 +452,7 @@ function Overview() {
       <Ul>
         <li>页面不需要开放任何端口：SDK 用 WebSocket 连出到网关，连不上时退回每 60 秒一次的 HTTP 轮询。</li>
         <li>
-          agent 只能看到它的 API Key 所属项目的设备；接入时（默认）要用户在设备上点「允许」，并按权限级别限制它能做什么。
+          一把 API Key 能看到网关上的所有设备，一个 MCP 就够；接入时（默认）要用户在设备上点「允许」，并按权限级别限制它能做什么。
         </li>
         <li>密码框和标记了遮盖的内容在快照、截图、日志里都显示为 <C>••••</C>，原文不会离开页面。</li>
       </Ul>
@@ -467,18 +467,18 @@ function Concepts() {
         head={['名称', '是什么', '格式 / 例子']}
         rows={[
           ['网关', '部署在你服务器上的 Remote Debugger 服务，所有地址都在它的 /v1 下', <C key="g">https://host/v1</C>],
-          ['项目', '一个 App 或站点。拥有自己的接入 Key、API Key、设备和策略', '商城 App'],
+          ['项目', '一个接入来源（App、站点或其中一个 H5 工程）。拥有自己的接入 Key 和策略；设备和 API Key 不属于项目', '商城 App'],
           ['接入 Key（App Key）', '写在页面里，让设备上线。公开的，不能控制设备', <C key="pk">rwd_pk_ + 24 位</C>],
           [
             'API Key',
-            '给 AI agent 用，通过 MCP 接入本项目的设备。只显示一次，可设级别、有效期、IP 白名单',
+            '给 AI agent 用，通过 MCP 接入设备，属于整个网关、不分项目。只显示一次，可设级别、有效期、IP 白名单',
             <C key="sk">rwd_sk_live_ + 32 位</C>,
           ],
-          ['设备', '一台手机（一个 deviceId）。同一台设备上的多个页面组成一个调试会话', 'UUID'],
+          ['设备', '一台手机（一个 deviceId）。同一台设备上的多个页面组成一个调试会话，页面可以来自不同项目', 'UUID'],
           ['设备码', '网关给设备分配的短码，永久不变，用户报给客服、你说给 agent', <C key="dc">GSJH-EV2J</C>],
           ['页面', '设备上一个接入了 SDK 的页面或 WebView，按打开顺序编号', <C key="p">p1、p2…</C>],
-          ['审批', '项目开启后，agent 接入前要用户在设备上确认，并选择给多大权限', '仅查看 / 可操作 / 高级'],
-          ['权限级别', '一次接入实际能做的事，取 agent 申请、Key 上限、项目上限、用户批准中最小的', <C key="lv">observe / interact / advanced</C>],
+          ['审批', '设备上任一页面所属项目开启后，agent 接入前要用户在设备上确认，并选择给多大权限', '仅查看 / 可操作 / 高级'],
+          ['权限级别', '一次接入实际能做的事，取 agent 申请、Key 上限、设备上各页面所属项目的上限、用户批准中最小的', <C key="lv">observe / interact / advanced</C>],
         ]}
       />
     </Section>
@@ -505,7 +505,7 @@ function Quickstart({ ctx }: { ctx: DocCtx }) {
         </Step>
         <Step title="创建 API Key">
           <P>
-            项目 →「API Key」→ 创建。选级别（排查问题一般「可操作」）和有效期，复制只显示一次的 <C>{KEY_PLACEHOLDER}</C>。
+            顶部导航 <Link to="/keys" className="text-brand hover:underline">API Key</Link> → 创建。选级别（排查问题一般「可操作」）和有效期，复制只显示一次的 <C>{KEY_PLACEHOLDER}</C>。
           </P>
         </Step>
         <Step title="把网关加进 Claude Code，然后直接说需求">
@@ -668,16 +668,11 @@ function McpSection({ ctx }: { ctx: DocCtx }) {
     <Section
       id="mcp"
       title="让 AI agent 接入（MCP）"
-      lead="网关自带托管的 MCP 服务（Streamable HTTP），地址是网关地址加 /mcp。每个 MCP 会话绑定一个 API Key，只能看到该 Key 所属项目的设备。"
+      lead="网关自带托管的 MCP 服务（Streamable HTTP），地址是网关地址加 /mcp。每个 MCP 会话绑定一个 API Key，能看到网关上的所有设备：配一个 MCP 就够，不用按项目分。"
     >
       <H3 id="mcp-key">1. 创建 API Key</H3>
       <P>
-        在项目的「API Key」页创建{ctx.projectId && (
-          <>
-            （<Link to="/projects/$projectId" params={{ projectId: ctx.projectId }} search={{ tab: 'keys' }} className="text-brand hover:underline">去当前项目创建</Link>）
-          </>
-        )}
-        。完整的 Key 只显示一次，请立即保存；丢了只能吊销后重建。
+        在 <Link to="/keys" className="text-brand hover:underline">API Key</Link> 页创建。完整的 Key 只显示一次，请立即保存；丢了只能吊销后重建。
       </P>
       <DocTable
         head={['设置', '说明']}
@@ -848,7 +843,7 @@ function ToolsSection() {
         ))}
       </div>
       <P className="text-sm text-muted-foreground">
-        一次接入的生效级别 = min(agent 申请的 <C>level</C>, API Key 最高级别, 项目最高级别, 用户批准的级别)。网关和页面里的 SDK 各检查一次。
+        一次接入的生效级别 = min(agent 申请的 <C>level</C>, API Key 最高级别, 设备上各页面所属项目的最高级别, 用户批准的级别)。网关和页面里的 SDK 各检查一次。
       </P>
     </Section>
   )
@@ -870,7 +865,7 @@ function ApprovalSection() {
                 {i > 0 && ' / '}「{levelMeta[l].label}」
               </span>
             ))}{' '}
-            中选择（只列出 Key 和项目允许的级别）。对话框只认用户亲手点击，agent 合成的点击无效。
+            中选择（只列出 Key 和项目允许的级别）。同一台设备上开着多个项目的页面时，按其中最严的项目策略来：任一项目要审批就要审批，级别、空闲回落和最长接入时长取最小。对话框只认用户亲手点击，agent 合成的点击无效。
           </P>
           <Callout tone="info">
             <p>

@@ -290,7 +290,7 @@ func (h *Hub) ServePage(ctx context.Context, ws *websocket.Conn, projectID strin
 		ws.Close(websocket.StatusInternalError, "attach failed")
 		return
 	}
-	defer h.detachPage(projectID, hello.DeviceID, page, c)
+	defer h.detachPage(hello.DeviceID, page, c)
 
 	for {
 		_, data, err := ws.Read(cctx)
@@ -315,7 +315,7 @@ func (h *Hub) ServePage(ctx context.Context, ws *websocket.Conn, projectID strin
 			}
 			continue
 		}
-		h.onMessage(projectID, hello.DeviceID, page, &m)
+		h.onMessage(hello.DeviceID, page, &m)
 	}
 }
 
@@ -344,7 +344,7 @@ func (h *Hub) attach(ctx context.Context, projectID string, hello *Hello, c *Con
 		// page would lock the device's later pages out.
 		issued = ids.Secret(32)
 		rec.TokenHash = ids.HashKey(h.pepper, issued)
-		if err := h.store.SetDeviceToken(ctx, projectID, hello.DeviceID, rec.TokenHash); err != nil {
+		if err := h.store.SetDeviceToken(ctx, hello.DeviceID, rec.TokenHash); err != nil {
 			return nil, err
 		}
 	}
@@ -399,6 +399,7 @@ func (h *Hub) attach(ctx context.Context, projectID string, hello *Hello, c *Con
 			old.mu.Unlock()
 		}
 		prevURL := p.URL
+		p.ProjectID = projectID
 		p.conn, p.URL, p.Title, p.Visibility, p.LastActive = c, clip(hello.Page.URL, 2048), clip(hello.Page.Title, 256), hello.Page.Visibility, now
 		if prevURL != p.URL {
 			d.addEvent(p.Label, "navigated", fmt.Sprintf("%s 跳转到 %s", pageName(p), shortURL(p.URL)))
@@ -407,7 +408,7 @@ func (h *Hub) attach(ctx context.Context, projectID string, hello *Hello, c *Con
 		}
 	} else {
 		d.nextLabel++
-		p = &Page{ID: hello.PageID, Label: fmt.Sprintf("p%d", d.nextLabel), URL: clip(hello.Page.URL, 2048),
+		p = &Page{ID: hello.PageID, ProjectID: projectID, Label: fmt.Sprintf("p%d", d.nextLabel), URL: clip(hello.Page.URL, 2048),
 			Title: clip(hello.Page.Title, 256), Visibility: hello.Page.Visibility, OpenerID: hello.OpenerID,
 			ConnectedAt: now, LastActive: now, conn: c}
 		d.pages[p.ID] = p
@@ -472,17 +473,17 @@ func attachRequestMsg(pd *Pending) []byte {
 func (h *Hub) onlineLocked(projectID string) int {
 	n := 0
 	for _, d := range h.devices {
-		if d.Info.ProjectID == projectID && d.online() {
+		if d.online() && d.hasProject(projectID) {
 			n++
 		}
 	}
 	return n
 }
 
-func (h *Hub) detachPage(projectID, deviceID string, p *Page, c *Conn) {
+func (h *Hub) detachPage(deviceID string, p *Page, c *Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	d := h.devices[deviceKey(projectID, deviceID)]
+	d := h.devices[deviceKey(deviceID)]
 	if d == nil || p.conn != c {
 		return
 	}
@@ -518,10 +519,10 @@ func (h *Hub) detachPage(projectID, deviceID string, p *Page, c *Conn) {
 	})
 }
 
-func (h *Hub) onMessage(projectID, deviceID string, p *Page, m *inbound) {
+func (h *Hub) onMessage(deviceID string, p *Page, m *inbound) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	d := h.devices[deviceKey(projectID, deviceID)]
+	d := h.devices[deviceKey(deviceID)]
 	if d == nil {
 		return
 	}
@@ -578,7 +579,7 @@ func (h *Hub) onMessage(projectID, deviceID string, p *Page, m *inbound) {
 		}
 	case "control":
 		if m.Action == "takeover" || m.Action == "handback" || m.Action == "end" {
-			h.record(projectID, "device", deviceID, d.Info.Code, "control."+m.Action, d.Info.Code, "ok", map[string]any{"page": p.Label})
+			h.record(p.ProjectID, "device", deviceID, d.Info.Code, "control."+m.Action, d.Info.Code, "ok", map[string]any{"page": p.Label})
 		}
 		switch m.Action {
 		case "takeover":

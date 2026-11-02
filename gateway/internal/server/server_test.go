@@ -86,7 +86,7 @@ func setup(t *testing.T, policy string) *fixture {
 			t.Fatal(err)
 		}
 	}
-	k, plain, err := st.CreateAPIKey(ctx, s.pepper, p.ID, store.NewKey{Name: "bot", MaxLevel: store.LevelAdvanced})
+	k, plain, err := st.CreateAPIKey(ctx, s.pepper, store.NewKey{Name: "bot", MaxLevel: store.LevelAdvanced})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,15 +532,15 @@ func TestKeyExpiryAndIP(t *testing.T) {
 	f := setup(t, "")
 	ctx := context.Background()
 	past := time.Now().Add(-time.Hour).UnixMilli()
-	_, expired, _ := f.st.CreateAPIKey(ctx, f.s.pepper, f.project.ID, store.NewKey{Name: "old", ExpiresAt: &past})
+	_, expired, _ := f.st.CreateAPIKey(ctx, f.s.pepper, store.NewKey{Name: "old", ExpiresAt: &past})
 	if _, err := f.mcpWith(expired); err == nil {
 		t.Fatal("expired key accepted")
 	}
-	_, ipKey, _ := f.st.CreateAPIKey(ctx, f.s.pepper, f.project.ID, store.NewKey{Name: "ip", IPAllowlist: []string{"10.0.0.0/8"}})
+	_, ipKey, _ := f.st.CreateAPIKey(ctx, f.s.pepper, store.NewKey{Name: "ip", IPAllowlist: []string{"10.0.0.0/8"}})
 	if _, err := f.mcpWith(ipKey); err == nil {
 		t.Fatal("key used from outside its IP allowlist")
 	}
-	_, okKey, _ := f.st.CreateAPIKey(ctx, f.s.pepper, f.project.ID, store.NewKey{Name: "ok", IPAllowlist: []string{"127.0.0.1"}})
+	_, okKey, _ := f.st.CreateAPIKey(ctx, f.s.pepper, store.NewKey{Name: "ok", IPAllowlist: []string{"127.0.0.1"}})
 	if _, err := f.mcpWith(okKey); err != nil {
 		t.Fatalf("allowed key rejected: %v", err)
 	}
@@ -753,5 +753,115 @@ func TestSetTask(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("task not cleared on disconnect")
+	}
+}
+
+// One phone opening pages of two integrations is one device: one code, the
+// same device token, and any API key reaches it. The stricter project decides
+// whether the user is asked.
+func TestDeviceAcrossProjects(t *testing.T) {
+	f := setup(t, `{"approval":"none","maxLevel":"advanced"}`)
+	other, err := f.st.CreateProject(context.Background(), "learning", nil) // default: ask, interact
+	if err != nil {
+		t.Fatal(err)
+	}
+	shop := f.page(pageOpts{pageID: "a"})
+	f.appKey = other.AppKey
+	learning := f.page(pageOpts{pageID: "b", decide: approveAs("interact")})
+	if learning.welcome == nil || learning.welcome["deviceCode"] != shop.welcome["deviceCode"] {
+		t.Fatalf("second project: %+v, want code %v", learning.welcome, shop.welcome["deviceCode"])
+	}
+	if learning.welcome["deviceToken"] != nil {
+		t.Fatal("the device already holds a token; the second project must not issue another")
+	}
+	code := shop.welcome["deviceCode"].(string)
+
+	s := f.mcp()
+	out, _ := callText(t, s, "list_devices", nil)
+	if strings.Count(out, code) != 1 {
+		t.Fatalf("list_devices should show the device once:\n%s", out)
+	}
+	out, isErr := callText(t, s, "connect_device", map[string]any{"device": code, "level": "advanced"})
+	if isErr || !strings.Contains(out, "interact") {
+		t.Fatalf("connect: %s (want interact: the stricter project caps the level)", out)
+	}
+	select {
+	case <-learning.requests:
+	default:
+		t.Fatal("the stricter project asks the user first")
+	}
+	if !strings.Contains(out, "https://shop.test/a") || !strings.Contains(out, "https://shop.test/b") {
+		t.Fatalf("both projects' pages belong to the device:\n%s", out)
+	}
+}
+
+// Databases from before devices and keys were global are rebuilt: a device
+// seen in two projects becomes one (latest code, earliest first sighting, no
+// device token), and keys outlive the project they were created in.
+func TestMigrateGlobalDevices(t *testing.T) {
+	if os.Getenv("RWD_TEST_DATABASE_URL") != "" {
+		t.Skip("the old schema is built with SQLite")
+	}
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []string{
+		`CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, app_key TEXT NOT NULL UNIQUE,
+			allowed_origins TEXT NOT NULL DEFAULT '[]', disabled INTEGER NOT NULL DEFAULT 0,
+			created_at BIGINT NOT NULL, policy TEXT NOT NULL DEFAULT '', invite_url TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE api_keys (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+			name TEXT NOT NULL, prefix TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, created_at BIGINT NOT NULL,
+			last_used_at BIGINT, revoked_at BIGINT, max_level TEXT NOT NULL DEFAULT 'interact', expires_at BIGINT,
+			ip_allowlist TEXT NOT NULL DEFAULT '[]')`,
+		`CREATE TABLE devices (project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, device_id TEXT NOT NULL,
+			code TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '',
+			ua TEXT NOT NULL DEFAULT '', app TEXT NOT NULL DEFAULT '', first_seen BIGINT NOT NULL,
+			last_seen BIGINT NOT NULL, token_hash TEXT NOT NULL DEFAULT '', PRIMARY KEY (project_id, device_id))`,
+		`INSERT INTO projects (id, name, app_key, created_at) VALUES ('p1', 'shop', 'k1', 1), ('p2', 'learning', 'k2', 2)`,
+		`INSERT INTO api_keys (id, project_id, name, prefix, hash, created_at) VALUES ('key1', 'p1', 'bot', 'rwd_sk_live_abcd', 'h1', 1)`,
+		`INSERT INTO devices (project_id, device_id, code, first_seen, last_seen, token_hash) VALUES
+			('p1', 'phone', 'AAAA-AAAA', 10, 100, 't1'), ('p2', 'phone', 'BBBB-BBBB', 50, 200, 't2'),
+			('p1', 'tablet', 'CCCC-CCCC', 5, 5, 't3')`,
+	} {
+		if _, err := db.Exec(st); err != nil {
+			t.Fatalf("%v: %s", err, st[:40])
+		}
+	}
+	db.Close()
+
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	phone, err := st.Device(ctx, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phone.Code != "BBBB-BBBB" || phone.ProjectID != "p2" || phone.FirstSeen != 10 || phone.TokenHash != "" {
+		t.Fatalf("merged phone: %+v", phone)
+	}
+	if tablet, err := st.Device(ctx, "tablet"); err != nil || tablet.TokenHash != "t3" {
+		t.Fatalf("a device of one project keeps its token: %+v %v", tablet, err)
+	}
+	if n, _ := st.CountDevices(ctx); n != 2 {
+		t.Fatalf("devices: %d, want 2", n)
+	}
+	if err := st.DeleteProject(ctx, "p1"); err != nil {
+		t.Fatal(err)
+	}
+	if keys, _ := st.APIKeys(ctx); len(keys) != 1 {
+		t.Fatalf("keys after deleting their old project: %d, want 1", len(keys))
+	}
+	if _, err := st.Device(ctx, "tablet"); err != nil {
+		t.Fatalf("devices outlive projects: %v", err)
+	}
+	// Reopening does not rebuild again.
+	st.Close()
+	if st, err = store.Open(path); err != nil {
+		t.Fatal(err)
 	}
 }

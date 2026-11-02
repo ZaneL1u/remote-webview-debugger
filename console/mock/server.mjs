@@ -269,6 +269,23 @@ function createKey(projectId, name, extra = {}) {
   return { ...k, key: secret }
 }
 
+async function keysRoute(req, res, user, method) {
+  if (method === 'GET') return send(res, 200, { keys: [...keys.values()].sort((a, b) => b.createdAt - a.createdAt) })
+  if (method !== 'POST') return fail(res, 405, 'method_not_allowed', 'method not allowed')
+  if (!isManager(user)) return forbidden(res)
+  const body = await readBody(req)
+  if (!body?.name?.trim()) return fail(res, 400, 'bad_request', '名称不能为空')
+  const maxLevel = body.maxLevel ?? 'interact'
+  if (!LEVELS.includes(maxLevel)) return fail(res, 400, 'bad_request', 'maxLevel 取值错误')
+  const days = body.expiresInDays ?? 90
+  if (!Number.isInteger(days) || days < 0) return fail(res, 400, 'bad_request', 'expiresInDays 应为非负整数')
+  const ipAllowlist = body.ipAllowlist ?? []
+  if (!Array.isArray(ipAllowlist) || !ipAllowlist.every(validCidr)) return fail(res, 400, 'bad_request', 'IP 白名单格式不正确')
+  const created = createKey(null, body.name.trim(), { maxLevel, expiresAt: days ? now() + days * 86_400_000 : null, ipAllowlist })
+  audit({ projectId: null, ...memberActor(user), action: 'key.create', target: created.prefix, detail: { name: created.name, maxLevel, expiresInDays: days, ipAllowlist } })
+  return send(res, 200, created)
+}
+
 function makePage(dev, index, { opener = null, visibility = 'visible', focused = false } = {}) {
   const tpl = PAGES[index % PAGES.length]
   dev._labelSeq += 1
@@ -1117,7 +1134,6 @@ async function handleApi(req, res, url) {
       if (!manager) return forbidden(res)
       projects.delete(p.id)
       for (const [id, d] of devices) if (d.projectId === p.id) devices.delete(id)
-      for (const [id, k] of keys) if (k.projectId === p.id) keys.delete(id)
       audit({ projectId: p.id, ...memberActor(user), action: 'project.delete', target: p.name })
       return send(res, 200, { ok: true })
     }
@@ -1142,23 +1158,7 @@ async function handleApi(req, res, url) {
         lastDevice: sorted[0] ? deviceOut(sorted[0]) : null,
       })
     }
-    if (sub === '/keys' && method === 'GET') {
-      return send(res, 200, { keys: [...keys.values()].filter((k) => k.projectId === p.id) })
-    }
-    if (sub === '/keys' && method === 'POST') {
-      if (!manager) return forbidden(res)
-      const body = await readBody(req)
-      if (!body?.name?.trim()) return fail(res, 400, 'bad_request', '名称不能为空')
-      const maxLevel = body.maxLevel ?? 'interact'
-      if (!LEVELS.includes(maxLevel)) return fail(res, 400, 'bad_request', 'maxLevel 取值错误')
-      const days = body.expiresInDays ?? 90
-      if (!Number.isInteger(days) || days < 0) return fail(res, 400, 'bad_request', 'expiresInDays 应为非负整数')
-      const ipAllowlist = body.ipAllowlist ?? []
-      if (!Array.isArray(ipAllowlist) || !ipAllowlist.every(validCidr)) return fail(res, 400, 'bad_request', 'IP 白名单格式不正确')
-      const created = createKey(p.id, body.name.trim(), { maxLevel, expiresAt: days ? now() + days * 86_400_000 : null, ipAllowlist })
-      audit({ projectId: p.id, ...memberActor(user), action: 'key.create', target: created.prefix, detail: { name: created.name, maxLevel, expiresInDays: days, ipAllowlist } })
-      return send(res, 200, created)
-    }
+    if (sub === '/keys') return keysRoute(req, res, user, method)
     if (sub === '/devices' && method === 'GET') {
       const status = url.searchParams.get('status') ?? 'online'
       let list = [...devices.values()].filter((d) => d.projectId === p.id)
@@ -1203,12 +1203,15 @@ async function handleApi(req, res, url) {
     return send(res, 200, { ok: true })
   }
 
+  // API keys belong to the gateway, not to a project (the project routes are aliases).
+  if (path === '/keys') return keysRoute(req, res, user, method)
+
   if ((m = path.match(/^\/keys\/([^/]+)$/)) && method === 'DELETE') {
     if (!isManager(user)) return forbidden(res)
     const k = keys.get(m[1])
     if (!k) return fail(res, 404, 'not_found', 'Key 不存在')
     k.revokedAt ??= now()
-    audit({ projectId: k.projectId, ...memberActor(user), action: 'key.revoke', target: k.prefix, detail: { name: k.name } })
+    audit({ projectId: null, ...memberActor(user), action: 'key.revoke', target: k.prefix, detail: { name: k.name } })
     return send(res, 200, { ok: true })
   }
 

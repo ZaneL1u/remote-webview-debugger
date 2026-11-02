@@ -15,6 +15,7 @@ import { meQuery } from '@/lib/queries'
 import { AuditPage } from '@/routes/audit'
 import { DeviceDetailPage } from '@/routes/device-detail'
 import { DevicesPage, validateDevicesSearch } from '@/routes/devices'
+import { KeysPage } from '@/routes/keys'
 import { AcceptInvitePage } from '@/routes/invite'
 import { LoginPage } from '@/routes/login'
 import { MembersPage } from '@/routes/members'
@@ -86,7 +87,17 @@ const projectRoute = createRoute({
   validateSearch: (search: Record<string, unknown>): { tab?: ProjectTab } => ({
     tab: projectTabs.includes(search.tab as ProjectTab) ? (search.tab as ProjectTab) : undefined,
   }),
+  // API keys used to be a project tab; they belong to the gateway now.
+  beforeLoad: ({ location }) => {
+    if ((location.search as { tab?: unknown }).tab === 'keys') throw redirect({ to: '/keys', replace: true })
+  },
   component: ProjectDetailPage,
+})
+
+const keysRoute = createRoute({
+  getParentRoute: () => authRoute,
+  path: '/keys',
+  component: KeysPage,
 })
 
 const deviceRoute = createRoute({
@@ -134,6 +145,7 @@ const routeTree = rootRoute.addChildren([
     devicesRoute,
     projectsRoute,
     projectRoute,
+    keysRoute,
     deviceRoute,
     legacyDeviceRoute,
     docsRoute,

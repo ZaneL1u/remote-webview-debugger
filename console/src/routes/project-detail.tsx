@@ -3,7 +3,6 @@ import { getRouteApi, Link } from '@tanstack/react-router'
 import {
   ChevronLeftIcon,
   FolderXIcon,
-  KeyRoundIcon,
   PlugZapIcon,
   QrCodeIcon,
   ScrollTextIcon,
@@ -23,11 +22,10 @@ import { AuditLog } from '@/features/audit-log'
 import { DevicesTab } from '@/features/devices-tab'
 import { IntegrationTab } from '@/features/integration-tab'
 import { InvitesTab } from '@/features/invites-tab'
-import { KeysTab } from '@/features/keys-tab'
 import { SettingsTab } from '@/features/settings-tab'
 import { projectsQuery } from '@/lib/queries'
 
-export const projectTabs = ['integration', 'devices', 'invites', 'keys', 'audit', 'settings'] as const
+export const projectTabs = ['integration', 'devices', 'invites', 'audit', 'settings'] as const
 export type ProjectTab = (typeof projectTabs)[number]
 
 const route = getRouteApi('/auth/projects/$projectId')
@@ -108,10 +106,6 @@ export function ProjectDetailPage() {
             <QrCodeIcon />
             邀请
           </TabsTrigger>
-          <TabsTrigger value="keys">
-            <KeyRoundIcon />
-            API Key
-          </TabsTrigger>
           <TabsTrigger value="audit">
             <ScrollTextIcon />
             审计
@@ -129,9 +123,6 @@ export function ProjectDetailPage() {
         </TabsContent>
         <TabsContent value="invites">
           <InvitesTab project={project} />
-        </TabsContent>
-        <TabsContent value="keys">
-          <KeysTab project={project} />
         </TabsContent>
         <TabsContent value="audit">
           <AuditLog projectId={project.id} />

@@ -39,7 +39,7 @@ import { useOrgStream } from '@/lib/stream'
 import { setTheme, type ThemeChoice, useThemeChoice } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 
-type NavItem = { to: '/' | '/projects' | '/audit' | '/members'; label: string; icon: React.ReactNode; exact?: boolean }
+type NavItem = { to: '/' | '/projects' | '/keys' | '/audit' | '/members'; label: string; icon: React.ReactNode; exact?: boolean }
 
 const navBase =
   'relative inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring [&_svg]:size-4'
@@ -67,6 +67,7 @@ export function AppShell() {
   const nav: NavItem[] = [
     { to: '/', label: '设备', icon: <SmartphoneIcon />, exact: true },
     { to: '/projects', label: '项目', icon: <FolderKanbanIcon /> },
+    { to: '/keys', label: 'API Key', icon: <KeyRoundIcon /> },
     ...(can(me, 'audit.org') ? [{ to: '/audit' as const, label: '审计', icon: <ScrollTextIcon /> }] : []),
     ...(can(me, 'member.view') ? [{ to: '/members' as const, label: '成员', icon: <UsersIcon /> }] : []),
   ]

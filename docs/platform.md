@@ -503,7 +503,7 @@ audit_events(id bigserial, at, org_id, project_id, actor_type, actor_id, session
 POST   /v1/auth/login | /logout | /mfa/verify        GET /v1/me
 GET    /v1/projects            POST /v1/projects       PATCH /v1/projects/:id
 POST   /v1/projects/:id/rotate-app-key
-GET    /v1/projects/:id/keys   POST /v1/projects/:id/keys   DELETE /v1/keys/:id
+GET    /v1/keys   POST /v1/keys   DELETE /v1/keys/:id      （Key 属于整个网关，不属于项目）
 GET    /v1/sessions?project=&status=live&user=        GET /v1/sessions/:id
 POST   /v1/sessions/:id/end
 GET    /v1/audit?project=&session=&actor=&from=&to=

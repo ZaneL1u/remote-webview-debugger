@@ -662,19 +662,26 @@ function DeviceTable({ devices }: { devices: Device[] }) {
   )
 }
 
+/** The projects of the device's open pages (one phone may open several integrations). */
 function ProjectLink({ d }: { d: Device }) {
   const projects = useQuery(projectsQuery)
-  const name = d.projectName ?? projects.data?.find((p) => p.id === d.projectId)?.name ?? d.projectId
+  const ids = d.projects?.length ? d.projects : [d.projectId]
+  const nameOf = (id: string) => projects.data?.find((p) => p.id === id)?.name ?? (id === d.projectId ? d.projectName : undefined) ?? id
   return (
-    <Link
-      to="/projects/$projectId"
-      params={{ projectId: d.projectId }}
-      className="mt-1 inline-flex max-w-full items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-      onClick={(e) => e.stopPropagation()}
-    >
-      <FolderIcon className="size-3 shrink-0" />
-      <span className="truncate">{name}</span>
-    </Link>
+    <span className="mt-1 flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+      {ids.map((id) => (
+        <Link
+          key={id}
+          to="/projects/$projectId"
+          params={{ projectId: id }}
+          className="inline-flex max-w-full items-center gap-1 hover:text-foreground"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <FolderIcon className="size-3 shrink-0" />
+          <span className="truncate">{nameOf(id)}</span>
+        </Link>
+      ))}
+    </span>
   )
 }
 

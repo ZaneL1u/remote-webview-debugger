@@ -47,9 +47,9 @@ export type ProjectPatch = Partial<Pick<Project, 'name' | 'allowedOrigins' | 'di
   policy?: Partial<Policy>
 }
 
+/** Keys belong to the gateway: a key reaches every device. */
 export type ApiKey = {
   id: string
-  projectId: string
   name: string
   prefix: string
   createdAt: number
@@ -67,7 +67,10 @@ export type CreateKeyInput = { name: string; maxLevel: Level; expiresInDays: num
 export type Device = {
   id: string
   code: string
+  /** Project of the device's latest page. */
   projectId: string
+  /** Projects of the device's connected pages (one phone can open pages of several integrations). */
+  projects?: string[]
   userId: string | null
   platform: string
   ua: string
@@ -160,6 +163,7 @@ export type Integration = {
 
 export type Page = {
   id: string
+  projectId?: string
   label: string
   url: string
   title: string

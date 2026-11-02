@@ -49,6 +49,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/api/projects/{id}", admin(s.deleteProject))
 	mux.HandleFunc("POST /v1/api/projects/{id}/rotate-app-key", admin(s.rotateAppKey))
 	mux.HandleFunc("GET /v1/api/projects/{id}/integration", member(s.integration))
+	mux.HandleFunc("GET /v1/api/keys", member(s.listKeys))
+	mux.HandleFunc("POST /v1/api/keys", admin(s.createKey))
+	// Keys used to belong to a project; the old routes stay for older consoles.
 	mux.HandleFunc("GET /v1/api/projects/{id}/keys", member(s.listKeys))
 	mux.HandleFunc("POST /v1/api/projects/{id}/keys", admin(s.createKey))
 	mux.HandleFunc("DELETE /v1/api/keys/{id}", admin(s.revokeKey))
@@ -421,7 +424,7 @@ func (s *Server) integration(w http.ResponseWriter, r *http.Request) {
 // --- API keys ---
 
 func (s *Server) listKeys(w http.ResponseWriter, r *http.Request) {
-	keys, err := s.store.APIKeys(r.Context(), r.PathValue("id"))
+	keys, err := s.store.APIKeys(r.Context())
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -469,18 +472,13 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request) {
 		t := time.Now().AddDate(0, 0, days).UnixMilli()
 		expires = &t
 	}
-	pid := r.PathValue("id")
-	if _, err := s.store.Project(r.Context(), pid); err != nil {
-		storeErr(w, err)
-		return
-	}
-	k, plain, err := s.store.CreateAPIKey(r.Context(), s.pepper, pid, store.NewKey{Name: strings.TrimSpace(req.Name),
+	k, plain, err := s.store.CreateAPIKey(r.Context(), s.pepper, store.NewKey{Name: strings.TrimSpace(req.Name),
 		MaxLevel: req.MaxLevel, ExpiresAt: expires, IPAllowlist: ips})
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	s.auditMember(r, pid, "key.create", k.Prefix, "ok", map[string]any{"name": k.Name, "maxLevel": k.MaxLevel, "expiresInDays": days})
+	s.auditMember(r, "", "key.create", k.Prefix, "ok", map[string]any{"name": k.Name, "maxLevel": k.MaxLevel, "expiresInDays": days})
 	writeJSON(w, struct {
 		*store.APIKey
 		Key string `json:"key"`
@@ -499,7 +497,7 @@ func (s *Server) revokeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.DropAgent(id)
-	s.auditMember(r, k.ProjectID, "key.revoke", k.Prefix, "ok", map[string]any{"name": k.Name})
+	s.auditMember(r, "", "key.revoke", k.Prefix, "ok", map[string]any{"name": k.Name})
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -585,12 +583,7 @@ func (s *Server) gatewayStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {
-	pid, err := s.store.DeviceProject(r.Context(), r.PathValue("id"))
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	d, err := s.hub.Device(r.Context(), pid, r.PathValue("id"))
+	d, err := s.hub.Device(r.Context(), r.PathValue("id"))
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -599,14 +592,13 @@ func (s *Server) deviceDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) testDevice(w http.ResponseWriter, r *http.Request) {
-	pid, err := s.store.DeviceProject(r.Context(), r.PathValue("id"))
-	if err != nil {
+	if _, err := s.store.Device(r.Context(), r.PathValue("id")); err != nil {
 		storeErr(w, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	res, err := s.hub.TestDevice(ctx, pid, r.PathValue("id"))
+	res, err := s.hub.TestDevice(ctx, r.PathValue("id"))
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -616,17 +608,13 @@ func (s *Server) testDevice(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) endDevice(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	pid, err := s.store.DeviceProject(r.Context(), id)
+	d, err := s.store.Device(r.Context(), id)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	s.hub.EndDevice(pid, id)
-	code := id
-	if d, err := s.store.Device(r.Context(), pid, id); err == nil {
-		code = d.Code
-	}
-	s.auditMember(r, pid, "device.end", code, "ok", nil)
+	s.hub.EndDevice(id)
+	s.auditMember(r, d.ProjectID, "device.end", d.Code, "ok", nil)
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
