@@ -1,5 +1,6 @@
 # Gateway + a small Caddy in front that also serves the demo sites. Only
-# `web` is published; it is meant to sit behind a TLS-terminating proxy.
+# `web` is published; it is meant to sit behind a TLS-terminating proxy
+# (or add compose.tls.yml to serve HTTPS directly).
 #
 # .env (chmod 600):
 #   RWD_ADMIN_PASSWORD=<console admin password>
@@ -10,6 +11,7 @@
 #   RWD_TRUSTED_PROXIES=<ranges of the proxy in front> (default: private_ranges)
 #   BIND=<address to publish on>   (default 127.0.0.1)
 #   PORT=<published port>          (default 18788)
+#   RWD_DOMAIN=<public host name>  (compose.tls.yml only)
 services:
   gateway:
     build: .

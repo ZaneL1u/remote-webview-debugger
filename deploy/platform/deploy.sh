@@ -9,8 +9,10 @@
 # printed once) and never overwritten afterwards; missing newer settings
 # (metrics token) are appended. First-deploy defaults can be overridden from
 # the environment: BIND (default 127.0.0.1), PORT (18788), RWD_ADMIN_EMAIL
-# (admin), RWD_PUBLIC_URL, RWD_TRUSTED_PROXIES. The SQLite database is copied
-# to data/rwd.db.bak-<time> before each restart (schema migrations).
+# (admin), RWD_PUBLIC_URL, RWD_TRUSTED_PROXIES. With RWD_DOMAIN the host
+# serves HTTPS for that name itself (compose.tls.yml: ports 80 and 443,
+# certificate from Let's Encrypt). The SQLite database is copied to
+# data/rwd.db.bak-<time> before each restart (schema migrations).
 set -euo pipefail
 host=${1:?usage: deploy.sh <ssh-host> <arm64|amd64> [remote-dir]}
 arch=${2:?usage: deploy.sh <ssh-host> <arm64|amd64> [remote-dir]}
@@ -22,13 +24,17 @@ make=$(command -v gmake || command -v make)
 
 export COPYFILE_DISABLE=1
 ssh "$host" "mkdir -p '$dir/demo' '$dir/data' && find '$dir/demo' -mindepth 1 -delete" # keep the dir: it is bind-mounted
-tar -C "$root/deploy/platform" -cf - Dockerfile compose.yml Caddyfile | ssh "$host" "tar -C '$dir' -xf -"
+tar -C "$root/deploy/platform" -cf - Dockerfile compose.yml compose.tls.yml Caddyfile Caddyfile.tls | ssh "$host" "tar -C '$dir' -xf -"
 tar -C "$root/examples" -cf - platform-demo | ssh "$host" "tar -C '$dir/demo' -xf -"
 scp -q "$root/gateway/bin/rwd-linux-$arch" "$host:$dir/rwd"
 
 # First-deploy values go under other names: docker compose would take a
 # BIND / PORT in the shell environment over the ones in .env.
-ssh "$host" "DIR='$dir' NEW_BIND='${BIND:-127.0.0.1}' NEW_PORT='${PORT:-18788}' NEW_ADMIN_EMAIL='${RWD_ADMIN_EMAIL:-}' NEW_PUBLIC_URL='${RWD_PUBLIC_URL:-}' NEW_TRUSTED='${RWD_TRUSTED_PROXIES:-}' bash -s" <<'REMOTE'
+domain=${RWD_DOMAIN:-}
+if [ -n "$domain" ]; then
+  : "${BIND:=0.0.0.0}" "${PORT:=80}" "${RWD_PUBLIC_URL:=https://$domain/v1}"
+fi
+ssh "$host" "DIR='$dir' NEW_BIND='${BIND:-127.0.0.1}' NEW_PORT='${PORT:-18788}' NEW_ADMIN_EMAIL='${RWD_ADMIN_EMAIL:-}' NEW_PUBLIC_URL='${RWD_PUBLIC_URL:-}' NEW_TRUSTED='${RWD_TRUSTED_PROXIES:-}' NEW_DOMAIN='$domain' bash -s" <<'REMOTE'
 set -euo pipefail
 cd "$DIR"
 chmod 755 rwd
@@ -40,6 +46,7 @@ if [ ! -f .env ]; then
     if [ -n "$NEW_ADMIN_EMAIL" ]; then printf 'RWD_ADMIN_EMAIL=%s\n' "$NEW_ADMIN_EMAIL"; fi
     if [ -n "$NEW_PUBLIC_URL" ]; then printf 'RWD_PUBLIC_URL=%s\n' "$NEW_PUBLIC_URL"; fi
     if [ -n "$NEW_TRUSTED" ]; then printf 'RWD_TRUSTED_PROXIES=%s\n' "$NEW_TRUSTED"; fi
+    if [ -n "$NEW_DOMAIN" ]; then printf 'RWD_DOMAIN=%s\nCOMPOSE_FILE=compose.yml:compose.tls.yml\n' "$NEW_DOMAIN"; fi
   } > .env
   echo "console owner: ${NEW_ADMIN_EMAIL:-admin} / $pw (shown once; also in $DIR/.env)"
 fi

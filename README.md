@@ -23,7 +23,7 @@ RWD_ADMIN_EMAIL=you@example.com RWD_ADMIN_PASSWORD='change-me' \
   gateway/bin/rwd-darwin-arm64 serve --addr :8080
 ```
 
-For a server: [`deploy/platform`](deploy/platform) (Docker Compose + Caddy; `deploy.sh <ssh-host> <amd64|arm64>`). Configuration: [`gateway/README.md`](gateway/README.md).
+For a server: [`deploy/platform`](deploy/platform) (Docker Compose + Caddy; `deploy.sh <ssh-host> <amd64|arm64>`, behind your TLS proxy, or with `RWD_DOMAIN=<host>` serving HTTPS itself). Configuration: [`gateway/README.md`](gateway/README.md).
 
 ### 2. Put a page online
 
