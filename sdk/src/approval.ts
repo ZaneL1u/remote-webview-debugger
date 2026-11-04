@@ -26,6 +26,8 @@ export interface AttachPending {
   requestId: string
   agent: { name: string; keyHint: string | null }
   levels: Level[]
+  /** 'devtools': a person asks to open Chrome DevTools on the page (protocol §13). */
+  purpose: 'agent' | 'devtools'
   expiresAt: number
 }
 
@@ -93,6 +95,7 @@ export class Approvals {
         keyHint: agent.keyHint ? String(agent.keyHint) : null,
       },
       levels,
+      purpose: msg.purpose === 'devtools' ? 'devtools' : 'agent',
       expiresAt: Date.now() + (Number(msg.expiresInSec) > 0 ? Number(msg.expiresInSec) : 30) * 1000,
     }
     const open: Open<AttachPending> = {
@@ -110,7 +113,8 @@ export class Approvals {
     }
     this.attach = open
     // The user turned on auto-approve in our window: answer at once, and say so.
-    const auto = this.opts.ui.autoLevel()
+    // That switch is about AI agents; a person's DevTools is always asked.
+    const auto = info.purpose === 'agent' ? this.opts.ui.autoLevel() : null
     if (auto) {
       const rank = (l: Level) => ['observe', 'interact', 'advanced'].indexOf(l)
       const allowed = levels.filter(l => rank(l) <= rank(auto))
@@ -119,7 +123,16 @@ export class Approvals {
       this.opts.ui.toast(`已自动允许「${info.agent.name}」接入 · ${LEVEL_LABELS[level]}`)
       return
     }
-    if (!this.opts.native) {
+    if (!this.opts.native && info.purpose === 'devtools') {
+      open.dialog = this.opts.ui.dialog({
+        title: '开发者请求调试',
+        text: `「${info.agent.name}」请求用调试工具查看此页面：可以看到页面结构、日志、网络请求和本地存储，并能在页面里执行脚本。允许吗？`,
+        okText: '允许',
+        cancelText: '拒绝',
+        expiresAt: info.expiresAt,
+        onDecide: ok => open.finish(ok ? levels[levels.length - 1] : null),
+      })
+    } else if (!this.opts.native) {
       open.dialog = this.opts.ui.dialog({
         title: 'AI 请求接入',
         text: `「${info.agent.name}」请求查看此页面，允许吗？`,

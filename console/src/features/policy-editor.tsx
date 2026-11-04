@@ -46,6 +46,7 @@ type Draft = {
   maxAgents: string
   erudaDock: boolean
   erudaLoad: boolean
+  devtools: boolean
   inviteUrl: string
 }
 
@@ -67,6 +68,7 @@ function toDraft(project: Project): Draft {
     maxAgents: String(p.maxAgents),
     erudaDock: p.eruda.dock,
     erudaLoad: p.eruda.load,
+    devtools: p.devtools !== 'off',
     inviteUrl: project.inviteUrl ?? '',
   }
 }
@@ -121,6 +123,7 @@ function parseDraft(d: Draft): Parsed {
       helpUsers: parseLines(d.helpUsers),
       ...nums,
       eruda: { dock: d.erudaDock, load: d.erudaLoad },
+      devtools: d.devtools ? 'on' : 'off',
     },
     inviteUrl,
     errors,
@@ -337,6 +340,23 @@ export function PolicyEditor({ project }: { project: Project }) {
                   )}
                 </Field>
               )}
+            </Section>
+
+            <Separator />
+
+            <Section
+              title="调试工具（DevTools）"
+              description="管理员可以在设备详情里对在线页面打开 Chrome DevTools：元素、控制台、网络、存储，并能执行脚本。"
+            >
+              <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
+                <span className="space-y-0.5">
+                  <span className="block text-sm font-medium">允许打开调试工具</span>
+                  <span className="block text-xs text-muted-foreground">
+                    只有所有者和管理员能打开；「接入审批」为需要确认时，用户在设备上同意后才会连上，同意一次在接入最长时长内有效，用户随时能结束。调试工具能看到页面的原始内容，遮盖规则对它不生效。
+                  </span>
+                </span>
+                <Switch checked={draft.devtools} onCheckedChange={(v) => set('devtools', v)} aria-label="允许打开调试工具" />
+              </label>
             </Section>
 
             <Separator />

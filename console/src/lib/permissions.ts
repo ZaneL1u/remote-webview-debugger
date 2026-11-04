@@ -12,6 +12,7 @@ export type Permission =
   | 'member.view'
   | 'member.manage'
   | 'audit.org' // the organization-wide audit page
+  | 'devtools.open' // Chrome DevTools on a device's page (section 13)
 
 const grants: Record<Role, ReadonlySet<Permission>> = {
   owner: new Set<Permission>([
@@ -22,8 +23,17 @@ const grants: Record<Role, ReadonlySet<Permission>> = {
     'member.view',
     'member.manage',
     'audit.org',
+    'devtools.open',
   ]),
-  admin: new Set<Permission>(['project.manage', 'policy.manage', 'key.manage', 'invite.manage', 'member.view', 'audit.org']),
+  admin: new Set<Permission>([
+    'project.manage',
+    'policy.manage',
+    'key.manage',
+    'invite.manage',
+    'member.view',
+    'audit.org',
+    'devtools.open',
+  ]),
   member: new Set<Permission>(['invite.manage']),
 }
 
@@ -44,6 +54,6 @@ export const roleLabels: Record<Role, string> = { owner: '所有者', admin: '�
 
 export const roleDescriptions: Record<Role, string> = {
   owner: '全部权限，包括邀请成员、修改角色和删除成员。',
-  admin: '管理项目、API Key、接入策略、设备和邀请，查看审计和成员列表。',
+  admin: '管理项目、API Key、接入策略、设备和邀请，打开调试工具，查看审计和成员列表。',
   member: '查看项目和设备；可以邀请用户接入、测试连接、结束调试、查看审计。',
 }

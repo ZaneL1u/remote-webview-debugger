@@ -4,6 +4,7 @@ Let AI agents (Claude Code, Cursor, …) debug the **WebViews inside your app** 
 
 - One script tag (or a native injection) puts a page online; the user sees a small floating window with a device code.
 - The agent connects through the gateway's MCP endpoint, **after the user approves on the device**, and can read accessibility snapshots, console, network and screenshots, and click / type / scroll like a person — across every page of the device.
+- Admins can open **real Chrome DevTools** on any online page from the console — Elements, Console (live, with object inspection and script execution), Network (with history from before it opened), Application storage — after the user approves on the device.
 - The user always sees what the AI is doing (agent cursor, task card with planned steps, edge glow) and can take over or end at any time.
 - Self-hosted: one Go binary (gateway + console + SDK embedded), SQLite or Postgres.
 
@@ -88,4 +89,4 @@ CI: [`.github/workflows/platform.yml`](.github/workflows/platform.yml).
 
 ## License
 
-Apache-2.0 (see [LICENSE](LICENSE)). The SDK bundles chobitsu (MIT), Playwright's aria snapshot code (Apache-2.0), licia (MIT) and modern-screenshot (MIT).
+Apache-2.0 (see [LICENSE](LICENSE)). The SDK bundles chobitsu (MIT), Playwright's aria snapshot code (Apache-2.0), licia (MIT) and modern-screenshot (MIT). The console embeds the Chrome DevTools frontend as prebuilt by chii (MIT; DevTools itself BSD-3-Clause).

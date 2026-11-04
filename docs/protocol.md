@@ -174,6 +174,7 @@ type Device = { id: string /* deviceId */; code: string; projectId: string; user
                 currentPage: { label: string; url: string; title: string } | null /* 用户正在看的页面 */;
                 firstSeenAt: number; lastSeenAt: number }
 type Page = { id: string; label: string; url: string; title: string; visibility: 'visible' | 'hidden';
+              connected: boolean; connectedSince: number /* §13 */;
               focused: boolean  /* 用户最可能正在看的页面：已连接、前台、最近活跃 */;
               selected: boolean /* agent 当前操作的页面 */;
               openerLabel: string | null; connectedAt: number }
@@ -294,6 +295,7 @@ type Policy = {
   maxOnlineDevices: number         // 0 = 不限
   maxAgents: number                // 同时接入的 agent 数，0 = 不限
   eruda: { dock: boolean, load: boolean } // 收进 eruda 的「Remote Debugger」tab / 页面没有 eruda 时加载最新版；随 welcome.config 下发，run({ eruda }) 逐项优先
+  devtools: 'on' | 'off'           // 管理员能否在控制台对本项目的页面打开 DevTools（§13），默认 on
 }
 ```
 
@@ -454,3 +456,51 @@ event: ping          data: {}                  每 25 秒
 - `GET /v1/metrics`：Prometheus 文本格式。设置 `RWD_METRICS_TOKEN` 时需要 `Authorization: Bearer`。指标：`rwd_online_devices{project}`、`rwd_connected_pages`、`rwd_attached_agents`、`rwd_rpc_total{method,result}`、`rwd_rpc_duration_seconds`（直方图）、`rwd_ws_connections`、`rwd_http_requests_total{code}`。
 - 数据库：设置 `RWD_DATABASE_URL=postgres://…` 时使用 Postgres，否则使用 `RWD_DATA` 指定的 SQLite。
 - SDK 带版本号的地址 `/v1/sdk/<version>/sdk.js` 长缓存；控制台给出带 `integrity`（SRI，sha384）的接入代码，`GET /v1/api/config` 增加 `sdkVersion`、`sdkIntegrity`。
+
+## 13. 调试工具（DevTools for people）
+
+控制台的管理员可以对设备上的任意在线页面打开 **Chrome DevTools**（元素、样式与盒模型、控制台与执行脚本、网络与响应体、Application 里的 Storage / Cookie / IndexedDB 等），用来人工排查问题。与 PageSpy 一类自绘面板不同，这里用的是真正的 DevTools 前端，后端是页面 SDK 里的 chobitsu（完整的 CDP 实现）。
+
+```
+控制台 /devices/:id/devtools
+  └─ iframe /devtools/chii_app.html?ws(s)=<host>/v1/devtools?ticket=…   ← chii 预构建的 DevTools 前端
+        │ CDP (WebSocket)
+        ▼
+网关 /v1/devtools ──{"t":"cdp","s",m}──▶ 页面 WS ──▶ SDK：会话复用 ──▶ chobitsu
+```
+
+### 13.1 打开流程
+
+1. 控制台 `POST /v1/api/devices/:id/devtools`，`{"page":"p1"}`（省略时为用户正在看的页面）。仅 owner / admin。
+2. 网关检查设备上所有页面所属项目的策略 `devtools`（任一为 `off` 即拒绝）。项目 `approval=prompt` 时，向前台页面发 `attach_request`（`"purpose":"devtools"`，`levels:["advanced"]`，`agent.name` 为成员名），等待用户确认（30 秒，期间请求阻塞）。设备端的「自动允许 AI 接入」**不**适用于 DevTools；`nativeApproval` 时 `status().pending.purpose === 'devtools'`。
+3. 批准后，该成员对该设备的授权在项目 `attachMaxMinutes` 内有效：页面刷新、跳转后重连不再询问。用户在设备上点「结束」或管理员结束调试会关闭所有窗口并收回授权。
+4. 响应 `{"ticket","session","page":Page,"frontendUrl"}`。`ticket` 一次性、1 分钟有效；`session` 是窗口打开后在 `Device.devtools[].id` 里的 id。
+5. 前端连 `WS /v1/devtools?ticket=…`（只接受控制台同源；设置了 `--public-url` 时为其主机）。
+
+错误码：`device_offline`、`no_page`、`busy`（设备正在等另一个确认）、`timeout`、`denied`（403）、`forbidden`（403，策略关闭）。
+
+### 13.2 页面协议
+
+```jsonc
+← {"t":"devtools","s":"<session>","on":true,"by":"张三"}   // 打开一个窗口
+← {"t":"devtools","s":"<session>","on":false}              // 窗口关闭
+← {"t":"cdp","s":"<session>","m":"<CDP 命令的 JSON 文本>"}
+→ {"t":"cdp","s":"<session>","m":"<CDP 应答的 JSON 文本>"} // 应答回给发命令的窗口
+→ {"t":"cdp","m":"<CDP 事件的 JSON 文本>"}                 // 事件发给本页面的所有窗口
+```
+
+- 会话属于一条页面连接：页面断开（刷新、跳转、关闭）时网关以关闭码 **4100** 结束该连接上的窗口；控制台在页面重连后自动用新票据重开（授权仍在，不再询问）。用户 / 管理员结束时关闭码 **4403**。前端跟不上（例如截屏流 + 慢网络）时 **1013**。
+- 网关→页面的 CDP 消息走独立队列，前端的突发命令只会让前端变慢，不会把页面当作慢消费者断开（不影响 agent 的 RPC）。
+- SDK 内部：多个窗口共用一个 chobitsu，命令 id 按窗口重写；`Runtime.enable` / `Network.enable` 由 SDK 应答（agent 的采集从加载起一直开着），同时回放打开前的历史：控制台日志（遮盖后的文字，对象不能展开）和最近的网络请求（响应体在缓存里时可以查看）；任何窗口的 `*.disable` 都不生效，最后一个窗口关闭时隐藏高亮、停止截屏流并释放对象引用。
+- 窗口打开期间页面底部显示「开发者调试中 · 张三 · 结束」。
+
+### 13.3 状态与审计
+
+- `Device.devtools: [{id, member, page /* label */, since}]`；`Page` 增加 `connected`、`connectedSince`（本次连接的开始时间，刷新 / 跳转会更新）；`Pending.purpose`。
+- 时间线 kind `devtools`：请求、允许 / 拒绝、打开、关闭、授权收回。
+- 审计 action：`devtools.request|approve|deny|timeout|open|close`（`close` 的 detail 带 `durationSec`、`reason`）。
+- 隐私：DevTools 看到的是页面原始内容，**遮盖规则对它不生效**；因此只开放给 owner / admin、受项目策略开关和设备端审批约束，并全程留审计。
+
+### 13.4 前端资源
+
+DevTools 前端取自 npm 包 `chii`（固定版本，校验 sha512）的 `public/front_end`，构建控制台时放到 `dist/devtools/`（`console/scripts/devtools-frontend.mjs`）。网关以 gzip 形式内嵌（约 3.4 MB），按 `Content-Encoding: gzip` 提供；`/devtools/` 路径的 `X-Frame-Options` 为 `SAMEORIGIN`。

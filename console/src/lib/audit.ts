@@ -44,6 +44,17 @@ export const actionGroups: { label: string; actions: [string, string][] }[] = [
     ],
   },
   {
+    label: '调试工具',
+    actions: [
+      ['devtools.request', '申请打开调试工具'],
+      ['devtools.approve', '用户允许调试工具'],
+      ['devtools.deny', '用户拒绝调试工具'],
+      ['devtools.timeout', '调试工具确认超时'],
+      ['devtools.open', '打开调试工具'],
+      ['devtools.close', '关闭调试工具'],
+    ],
+  },
+  {
     label: '操作与控制',
     actions: [
       ['rpc', '页面操作'],

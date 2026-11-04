@@ -90,7 +90,7 @@ export function pendingAgentName(pending: PendingApproval) {
 /** An agent asked to attach and the user has not answered on the device yet (section 9.2). */
 export function PendingBadge({ pending }: { pending: PendingApproval }) {
   const agent = pendingAgentName(pending)
-  const label = pending.kind === 'confirm' ? '等待用户确认操作' : '等待用户确认'
+  const label = pending.kind === 'confirm' ? '等待用户确认操作' : pending.purpose === 'devtools' ? '等待用户确认调试' : '等待用户确认'
   return (
     <Badge variant="warning" className="animate-pulse" title={`${agent} 正在等待用户在设备上确认`}>
       <HourglassIcon />

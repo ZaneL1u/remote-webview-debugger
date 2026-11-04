@@ -23,6 +23,7 @@ import {
   SquareTerminalIcon,
   UnplugIcon,
   WifiOffIcon,
+  WrenchIcon,
   XIcon,
   ZapIcon,
 } from 'lucide-react'
@@ -54,10 +55,11 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { TestResultView } from '@/features/test-result'
 import { ApiError, api } from '@/lib/api'
 import { formatClock, formatDate, relativeTime } from '@/lib/format'
+import { useCan } from '@/lib/permissions'
 import { levelMeta } from '@/lib/policy'
 import { deviceQuery, projectsQuery } from '@/lib/queries'
 import { type StreamStatus, useOrgStream } from '@/lib/stream'
-import type { DeviceDetail, Page, PendingApproval, TimelineEvent } from '@/lib/types'
+import type { DeviceDetail, PendingApproval, TimelineEvent } from '@/lib/types'
 import { useNow } from '@/lib/use-now'
 import { cn } from '@/lib/utils'
 import { lastDevicesSearch } from '@/routes/devices'
@@ -121,7 +123,7 @@ export function DeviceDetailPage() {
       <DeviceHeader device={d} stream={stream} />
       {d.pending && <PendingCallout pending={d.pending} />}
       <div className="grid gap-5 lg:grid-cols-5">
-        <PagesCard pages={d.pages} online={d.online} className="lg:col-span-2" />
+        <PagesCard device={d} className="lg:col-span-2" />
         <TimelineCard events={d.timeline} className="lg:col-span-3" />
       </div>
     </div>
@@ -136,10 +138,14 @@ function PendingCallout({ pending }: { pending: PendingApproval }) {
   return (
     <Callout tone="warning">
       <p className="font-medium">
-        {pending.kind === 'confirm' ? `等待用户确认 ${agent} 的操作` : `${agent} 申请接入，等待用户在设备上确认`}
+        {pending.kind === 'confirm'
+          ? `等待用户确认 ${agent} 的操作`
+          : pending.purpose === 'devtools'
+            ? `${agent} 申请打开调试工具，等待用户在设备上确认`
+            : `${agent} 申请接入，等待用户在设备上确认`}
       </p>
       <p className="text-muted-foreground">
-        {requested && pending.kind !== 'confirm' && (
+        {requested && pending.kind !== 'confirm' && pending.purpose !== 'devtools' && (
           <>
             申请级别：<span className="font-medium text-foreground">{levelMeta[requested].label}</span>（{requested}）。
           </>
@@ -180,6 +186,13 @@ function DeviceHeader({ device: d, stream }: { device: DeviceDetail; stream: Str
             {d.invited && <InvitedBadge />}
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {!!d.devtools?.length && (
+              <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                <WrenchIcon className="size-4" />
+                调试工具：
+                <span className="text-foreground">{d.devtools.map((w) => `${w.member}（${w.page}）`).join('、')}</span>
+              </p>
+            )}
             {d.agent && d.control !== 'none' && (
               <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
                 <BotIcon className="size-4" />
@@ -205,9 +218,9 @@ function DeviceHeader({ device: d, stream }: { device: DeviceDetail; stream: Str
           </Button>
           <ConfirmDialog
             trigger={<Button variant="outline" className="flex-1 text-destructive hover:text-destructive sm:flex-none" />}
-            disabled={d.control === 'none'}
+            disabled={d.control === 'none' && !d.devtools?.length}
             title="结束调试？"
-            description="会立即断开当前接入的 agent，设备的控制状态回到「空闲」。页面本身不受影响。"
+            description="会立即断开当前接入的 agent、关闭所有调试工具窗口并收回授权，设备的控制状态回到「空闲」。页面本身不受影响。"
             confirmLabel="结束调试"
             destructive
             onConfirm={() => end.mutateAsync()}
@@ -302,7 +315,9 @@ function Meta({ label, value, mono, title }: { label: string; value: string; mon
   )
 }
 
-function PagesCard({ pages, online, className }: { pages: Page[]; online: boolean; className?: string }) {
+function PagesCard({ device, className }: { device: DeviceDetail; className?: string }) {
+  const { pages, online } = device
+  const canDevtools = useCan('devtools.open')
   const sorted = [...pages].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }))
   return (
     <Card className={cn('gap-0 pb-0', className)}>
@@ -342,12 +357,30 @@ function PagesCard({ pages, online, className }: { pages: Page[]; online: boolea
                 <Badge variant={p.visibility === 'visible' ? 'success' : 'muted'}>
                   {p.visibility === 'visible' ? '前台' : '后台'}
                 </Badge>
+                {canDevtools && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    disabled={p.connected === false}
+                    title="用 Chrome DevTools 调试这个页面：元素、控制台、网络、存储"
+                    nativeButton={false}
+                    render={<Link to="/devices/$deviceId/devtools" params={{ deviceId: device.id }} search={{ page: p.label }} />}
+                  >
+                    <WrenchIcon />
+                    DevTools
+                  </Button>
+                )}
               </div>
               <p className="truncate font-mono text-xs text-muted-foreground" title={p.url}>
                 {p.url}
               </p>
               <p className="text-xs text-muted-foreground">
                 {p.openerLabel ? `由 ${p.openerLabel} 打开 · ` : ''}连接于 {relativeTime(p.connectedAt)}
+                {device.devtools?.some((w) => w.page === p.label) &&
+                  ` · 调试中：${device.devtools
+                    .filter((w) => w.page === p.label)
+                    .map((w) => w.member)
+                    .join('、')}`}
               </p>
             </li>
           ))}
@@ -365,6 +398,7 @@ const kindMeta: Record<string, { icon: React.ReactNode; tone: string; label: str
   closed: { icon: <XIcon />, tone: 'text-muted-foreground', label: '关闭页面' },
   focus: { icon: <AppWindowIcon />, tone: 'text-foreground', label: '回到前台' },
   agent: { icon: <PlugIcon />, tone: 'text-brand', label: 'agent 接入' },
+  devtools: { icon: <WrenchIcon />, tone: 'text-brand', label: '调试工具' },
   offline: { icon: <UnplugIcon />, tone: 'text-muted-foreground', label: '设备离线' },
   error: { icon: <CircleXIcon />, tone: 'text-destructive', label: '错误' },
   console_error: { icon: <SquareTerminalIcon />, tone: 'text-destructive', label: 'console 错误' },
