@@ -23,3 +23,13 @@ console/mock/screenshots/
 *.tsbuildinfo
 *.log
 .DS_Store
+
+# Spec Autonomous declarations (runtime lives in the Git common directory)
+!.spec-autonomous/
+.spec-autonomous/*
+!.spec-autonomous/config.toml
+!.spec-autonomous/skills-installed.toml
+!.spec-autonomous/mcp-installed.toml
+!.spec-autonomous/archives/
+!.spec-autonomous/milestones/
+!.spec-autonomous/plans/

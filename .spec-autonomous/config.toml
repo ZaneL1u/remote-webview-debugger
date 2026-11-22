@@ -1,0 +1,63 @@
+schema_version = 2
+verification = []
+# Fast checks for every task candidate; `make check` (what CI runs, including the
+# docs i18n check and the typed console catalogs for all 11 languages) gates
+# each phase; the console e2e against the mock gateway gates the milestone.
+task_verification = [
+  { argv = ["node", "scripts/docs/i18n.mjs", "check"], cwd = "." },
+  { argv = ["go", "vet", "./..."], cwd = "gateway" },
+  { argv = ["go", "test", "-count=1", "./..."], cwd = "gateway" },
+  { argv = ["npm", "run", "typecheck"], cwd = "sdk" },
+  { argv = ["npm", "run", "typecheck"], cwd = "console" },
+  { argv = ["npm", "run", "typecheck"], cwd = "mcp" },
+]
+phase_verification = [
+  { argv = ["make", "check"], cwd = "." },
+]
+milestone_verification = [
+  { argv = ["sh", "scripts/spec-autonomous/console-e2e.sh"], cwd = "." },
+]
+
+[execution]
+reuse_verification = true
+automatic_cleanup = true
+mode = "autonomous"
+max_workers = 3
+max_attempts = 3
+attempt_timeout_seconds = 1800
+run_timeout_seconds = 28800
+max_repair_rounds = 2
+no_progress_limit = 2
+delivery = "ff-original"
+max_log_bytes = 8388608
+max_context_bytes = 131072
+max_source_bytes = 2097152
+max_planner_tasks = 32
+verification_reuse = "same-tree"
+unsafe_budgets = false
+reclaim_worktrees = "terminal"
+retain_failed_worktrees = 1
+
+[host]
+max_concurrency = 1
+lease_seconds = 1800
+
+[environment]
+
+[provider]
+openspec_command = []
+
+[hooks]
+
+[hooks.worker_prepare]
+argv = ["sh", "scripts/spec-autonomous/prepare.sh"]
+idempotent = true
+
+[hooks.verification_prepare]
+argv = ["sh", "scripts/spec-autonomous/prepare.sh"]
+idempotent = true
+
+[policy]
+archive = false
+push = false
+publish = false
