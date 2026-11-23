@@ -1,8 +1,8 @@
-version = "0.2.0"
+version = "0.2.1"
 
 [files]
-".claude/commands/auto.md" = "853905f66fc72f6d5b8278c51a2662e273406dc5bb49ee55043365ce92de3e60"
-".claude/commands/autonomous.md" = "05c30cd82767df940d3996377547344f2ef8a86f7a82193ae4f83656713ee4a9"
+".claude/commands/auto.md" = "0822fdcdb11e168b0442fb3ba53c75d7450a89d55c84c6283a000a19cc28cffd"
+".claude/commands/autonomous.md" = "eff02fec253a19dcc477c8975e2528dea0d97074ffe725a7ca22b9c14dde64a5"
 ".claude/commands/milestone.md" = "b19fbe195b437314ee315c25ea222db2bfd812b0ec5ed27a92c1fe065e87b663"
 ".claude/commands/progress.md" = "92fb495d1648cf4022ae8e6f903c3527cea8fe012dfb90b7823e6f315046b54c"
 ".claude/commands/resume.md" = "d4d38b3b20d1b5d63b112de7ec078b777d36b30920902cedd28b2d97866b545e"
